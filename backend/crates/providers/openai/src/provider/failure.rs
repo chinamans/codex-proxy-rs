@@ -815,7 +815,7 @@ pub(super) fn map_canonical_error(
 pub(super) fn map_client_error(
     error: CodexClientError,
     uncertain_state: UpstreamSendState,
-    handshake_account: Option<&ProviderAccount>,
+    handshake_route: Option<gateway_egress::Route<'_>>,
 ) -> MappedProviderFailure {
     if let CodexClientError::Outbound(error) = error {
         return MappedProviderFailure::plain(*error);
@@ -829,7 +829,7 @@ pub(super) fn map_client_error(
     } else {
         client_diagnostic(
             &error,
-            handshake_account.is_some_and(|account| account.outbound_proxy().is_some()),
+            matches!(handshake_route, Some(gateway_egress::Route::Proxy(_))),
         )
     };
     let raw_upstream_error = match &error {
@@ -865,7 +865,7 @@ pub(super) fn map_client_error(
         }),
         _ => None,
     };
-    let observation = handshake_account.and_then(|_| codex_error_observation(&error));
+    let observation = handshake_route.and_then(|_| codex_error_observation(&error));
     if let Some(failure) = error.upstream_failure() {
         return map_upstream_failure(failure, observation, ReplayBoundary::BeforeSemanticOutput);
     }
@@ -1022,7 +1022,7 @@ pub(super) fn map_client_error(
     }
     if let Some(diagnostic) = diagnostic {
         if diagnostic.proxy_hint() == Some(ProxyConnectionHint::Unreachable)
-            && let Some(proxy) = handshake_account.and_then(ProviderAccount::outbound_proxy)
+            && let Some(gateway_egress::Route::Proxy(proxy)) = handshake_route
         {
             failure.error = failure.error.with_unreachable_proxy(proxy.dial_endpoint());
         }

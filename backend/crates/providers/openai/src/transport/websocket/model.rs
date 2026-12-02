@@ -11,7 +11,7 @@ use crate::transport::protocol::responses::{
 pub struct CodexWebSocketConnection {
     pub(crate) preconnect_identity: Option<(String, u64)>,
     pub(crate) connection_budget: Option<gateway_core::engine::connection::ConnectionBudget>,
-    pub(crate) outbound_proxy: Option<gateway_core::account::OutboundProxy>,
+    pub(crate) egress_route: gateway_egress::OwnedRoute,
     pub(super) endpoint: String,
     pub(super) headers: Vec<(String, String)>,
     pub(super) permessage_deflate: bool,
@@ -34,13 +34,15 @@ impl PartialEq for CodexWebSocketConnection {
         self.endpoint == other.endpoint
             && self.headers == other.headers
             && self.permessage_deflate == other.permessage_deflate
+            && matches!(self.egress_route, gateway_egress::OwnedRoute::Direct)
+                == matches!(other.egress_route, gateway_egress::OwnedRoute::Direct)
             && self
-                .outbound_proxy
-                .as_ref()
+                .egress_route
+                .proxy()
                 .map(gateway_core::account::OutboundProxy::expose_url)
                 == other
-                    .outbound_proxy
-                    .as_ref()
+                    .egress_route
+                    .proxy()
                     .map(gateway_core::account::OutboundProxy::expose_url)
     }
 }
@@ -178,7 +180,7 @@ impl CodexWebSocketConnection {
             endpoint: endpoint.into(),
             headers,
             permessage_deflate: true,
-            outbound_proxy: None,
+            egress_route: gateway_egress::OwnedRoute::Deployment,
             connection_budget: None,
         }
     }

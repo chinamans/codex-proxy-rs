@@ -56,6 +56,17 @@ impl HttpClient {
         network: &NetworkPolicy,
         timeout: Duration,
     ) -> Result<WebSocketResponse, HttpError> {
+        self.open_websocket_routed(request, proxy.into(), network, timeout)
+            .await
+    }
+
+    pub async fn open_websocket_routed(
+        &self,
+        request: HttpRequest,
+        exit: super::HttpExit<'_>,
+        network: &NetworkPolicy,
+        timeout: Duration,
+    ) -> Result<WebSocketResponse, HttpError> {
         if request.method != "GET"
             || !request.body.is_empty()
             || request
@@ -67,7 +78,7 @@ impl HttpClient {
         }
         let key = generate_key();
         let mut response = self
-            .send(request, proxy, network, timeout, None, Some(&key))
+            .send(request, exit, network, timeout, None, Some(&key))
             .await?;
         if response.status != 101 {
             let response = response.into_http();

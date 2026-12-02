@@ -2221,6 +2221,7 @@ HTTP 返回 `429`，`error.code` 为 `key_daily_budget_exceeded` 或 `key_weekly
 | `POST` | `/api/admin/settings/admin-api-key/regenerate` | 重新生成并一次性返回完整管理 API Key |
 | `GET` | `/api/admin/settings/fork` | 读取二开配置的当前生效值与保存值 |
 | `POST` | `/api/admin/settings/fork` | 保存并发布请求策略，启动资源项仍待重启 |
+| `GET` / `POST` | `/api/admin/settings/session-proxy-pool` | 读取或保存共享会话代理池；使用独立的 `revision` |
 
 读取设置返回 `configRevision`。更新请求必须携带读取时的同一版本；版本比较、设置替换和审计在同一事务内完成。
 并发修改导致版本过期时返回 `409`，不保存当前请求；读取最新设置并确认差异后再提交，不能静默重试覆盖。
@@ -2252,6 +2253,10 @@ HTTP 返回 `429`，`error.code` 为 `key_daily_budget_exceeded` 或 `key_weekly
 | [主动额度重置卡](#主动额度重置卡) | `resetCreditOnLowWeeklyQuota`、`resetCreditLeadMinutes`、`resetCreditMaxWeeklyRemainingPercent` |
 
 ### 二开配置
+
+会话代理池单独使用 `/api/admin/settings/session-proxy-pool`。`GET` 的 `data.settings` 含 `revision`、`enabled`、`bindingStrategy`（`account_first` 或 `session_first`）、`memberIds`、`maxSessionsPerProxy`（1–10000）和 `idleTtlMinutes`（1–10080）。`data.members` 返回已选成员的 ID、名称、启用状态及最近检测时间、成功标记和延迟；`data.occupancy` 按代理 ID 给出仍占位的会话数，无法读取时为 `null`。响应不含连接地址或认证。
+
+`POST` 的 JSON 正文是完整的 `settings` 对象，必须携带上次读取的 `revision`；成功返回新的概览，旧版本返回 `409`。最多选择 128 个已有普通代理；新增成员须已启用，不支持重复 ID 或独占托管 IPv6。此设置存于 PostgreSQL，多个实例共享；原 `/fork` 接口和本机覆盖文件不包含这些字段。
 
 插件维护周期通过 `plugins.maintenance_intervals_seconds` 保存为实例 UUID 到秒数的映射，
 最多 64 项，每项范围 5–3600，省略的实例使用 30 秒。删除映射恢复默认值，修改需重启，

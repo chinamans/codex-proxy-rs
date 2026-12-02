@@ -94,6 +94,10 @@ impl UpstreamAccountConnection for SelectedConnection {
         self.session.binding().outbound_proxy()
     }
 
+    fn force_direct(&self) -> bool {
+        self.session.binding().force_direct()
+    }
+
     fn authorization(&self) -> Result<Vec<MiddlewareHeader>, ProviderError> {
         Ok(vec![
             MiddlewareHeader::new(

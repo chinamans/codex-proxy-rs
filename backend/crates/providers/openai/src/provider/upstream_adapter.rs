@@ -24,16 +24,17 @@ struct SelectedConnection {
 impl CodexProvider {
     // 与原生 terminal 共用一次选号结果，不能为适配器重新获取账号或租约
     #[expect(clippy::too_many_arguments)]
-    pub(super) fn execute_upstream_adapter(
+    pub(super) async fn execute_upstream_adapter(
         self: Arc<Self>,
         operation: Operation,
         headers: Vec<MiddlewareHeader>,
         model: UpstreamModelId,
         context: AttemptContext,
-        lease: CodexCredentialLease,
+        mut lease: CodexCredentialLease,
         account_selection_wait_ms: u64,
         requirements: CapabilityRequirements,
         adapter: Arc<dyn UpstreamAdapter>,
+        proxy_affinity: Option<CodexSessionAffinity>,
     ) -> Result<ProviderStream, ProviderError> {
         if operation.capability_requirements() != requirements {
             return Err(provider_error(
@@ -51,6 +52,8 @@ impl CodexProvider {
             }
             _ => None,
         };
+        self.assign_session_proxy(&mut lease, proxy_affinity.as_ref(), &context)
+            .await?;
         let lease = Arc::new(lease);
         let metadata = ProviderCallMetadata::new(
             ProviderKind::new(PROVIDER_NAME).map_err(|_| {
@@ -125,7 +128,14 @@ impl UpstreamAccountConnection for SelectedConnection {
         self.lease.account().authentication_kind()
     }
     fn outbound_proxy(&self) -> Option<&OutboundProxy> {
-        self.lease.account().outbound_proxy()
+        match self.lease.egress_route() {
+            gateway_egress::Route::Proxy(proxy) => Some(proxy),
+            _ => None,
+        }
+    }
+
+    fn force_direct(&self) -> bool {
+        matches!(self.lease.egress_route(), gateway_egress::Route::Direct)
     }
 
     fn authorization(&self) -> Result<Vec<MiddlewareHeader>, ProviderError> {

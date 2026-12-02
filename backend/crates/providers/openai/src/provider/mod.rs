@@ -33,7 +33,7 @@ use gateway_core::operation::{
     CapabilityRequirements, GenerateRequest, ImageRequest, ImageRequestKind, Operation,
     OperationKind, ProviderSessionState, StandaloneSearchRequest,
 };
-use gateway_core::provider_ports::ProviderSessionAffinityKey;
+use gateway_core::provider_ports::{ProviderSessionAffinityKey, SessionProxyPin};
 use gateway_core::routing::{
     ModelCapabilities, ModelPresentation, ProviderCandidate, ProviderCatalogGeneration,
     ProviderKind, ProviderModelCapabilities, UpstreamModelId,
@@ -113,6 +113,7 @@ mod observation;
 mod opening_recovery;
 mod preconnect;
 mod response_recovery;
+mod session_proxy;
 mod upstream_adapter;
 mod workers;
 pub(crate) use live::{CodexLiveGateway, CodexLiveRegistry};
@@ -167,6 +168,7 @@ pub struct CodexProvider {
     happy_first_token: crate::config::CodexHappyFirstToken,
     fork_runtime: Option<Arc<crate::OpenAiForkRuntime>>,
     dispatch_limiter: Option<Arc<gateway_core::provider_ports::AccountDispatchLimiter>>,
+    session_proxy_pool: Option<Arc<dyn gateway_core::provider_ports::SessionProxyPoolPort>>,
     response_recovery_slots: Arc<tokio::sync::Semaphore>,
     preconnect_slots: Arc<tokio::sync::Semaphore>,
     preconnect_loading: Arc<tokio::sync::Semaphore>,
@@ -233,6 +235,7 @@ impl PreparedGenerateRequest {
 
 struct SelectedGenerate {
     lease: CodexCredentialLease,
+    source_proxy_affinity: Option<CodexSessionAffinity>,
     account_selection_wait_ms: u64,
     frozen_requirements: CapabilityRequirements,
 }
@@ -389,6 +392,7 @@ impl CodexProvider {
             happy_first_token: crate::config::CodexHappyFirstToken::default(),
             fork_runtime: None,
             dispatch_limiter: None,
+            session_proxy_pool: None,
             response_recovery_slots: Arc::new(tokio::sync::Semaphore::new(16)),
             rejected_ciphertexts: Arc::new(encrypted_history::Cache::default()),
             live_registry: Arc::new(CodexLiveRegistry::default()),
@@ -430,6 +434,14 @@ impl CodexProvider {
         self.fork_runtime = runtime;
         self
     }
+    pub fn with_session_proxy_pool(
+        mut self,
+        pool: Option<Arc<dyn gateway_core::provider_ports::SessionProxyPoolPort>>,
+    ) -> Self {
+        self.session_proxy_pool = pool;
+        self
+    }
+
     pub fn with_dispatch_limiter(
         mut self,
         limiter: Arc<gateway_core::provider_ports::AccountDispatchLimiter>,
@@ -471,6 +483,7 @@ impl CodexProvider {
             Arc::clone(&self.live_registry),
             repository,
             self.client.clone(),
+            self.session_proxy_pool.clone(),
         ));
         self.live_gateway = Some(gateway);
         self
@@ -918,6 +931,7 @@ impl Provider for CodexProvider {
             .map_err(|_| provider_error(ProviderErrorKind::Protocol, UpstreamSendState::NotSent))?;
         let account_id = lease.account_id().clone();
         let frozen_requirements = Operation::Generate(generate.clone()).capability_requirements();
+        let adapter_proxy_affinity = selection_session_affinity.or(messages_affinity);
         let provider = Arc::clone(&self);
         let terminal_context = context.clone();
         let terminal_model = upstream_model.clone();
@@ -930,16 +944,19 @@ impl Provider for CodexProvider {
                 Box::new(move |operation, middleware_headers| {
                     Box::pin(async move {
                         if let Some(adapter) = adapter {
-                            return provider.execute_upstream_adapter(
-                                operation,
-                                middleware_headers,
-                                terminal_model,
-                                terminal_context,
-                                lease,
-                                account_selection_wait_ms,
-                                frozen_requirements,
-                                adapter,
-                            );
+                            return provider
+                                .execute_upstream_adapter(
+                                    operation,
+                                    middleware_headers,
+                                    terminal_model,
+                                    terminal_context,
+                                    lease,
+                                    account_selection_wait_ms,
+                                    frozen_requirements,
+                                    adapter,
+                                    adapter_proxy_affinity,
+                                )
+                                .await;
                         }
                         provider
                             .execute_selected_protocol_generate(
@@ -951,6 +968,7 @@ impl Provider for CodexProvider {
                                     lease,
                                     account_selection_wait_ms,
                                     frozen_requirements,
+                                    source_proxy_affinity: None,
                                 },
                             )
                             .await
@@ -974,6 +992,7 @@ impl CodexProvider {
             mut lease,
             account_selection_wait_ms,
             frozen_requirements,
+            source_proxy_affinity,
         } = selected;
         let Operation::Generate(generate) = operation else {
             return Err(provider_error(
@@ -1049,7 +1068,6 @@ impl CodexProvider {
             processed.session_affinity.as_ref(),
         )
         .await?;
-        let lease = Arc::new(lease);
         if previous_session.as_ref().is_some_and(|state| {
             state
                 .credential_revision
@@ -1190,8 +1208,48 @@ impl CodexProvider {
                 .get(context.client_api_key_ref(), lease.account(), response_id)
                 .map(|affinity| (response_id.to_owned(), affinity))
         });
-        let client = self.client_for_request(&context, lease.account())?;
-        if context.privacy().is_none()
+        let explicit_proxy_session = source_proxy_affinity
+            .as_ref()
+            .or(processed.session_affinity.as_ref())
+            .filter(|affinity| !affinity.is_cache_preference())
+            .map(CodexSessionAffinity::persistence_hash);
+        let connection_local = native_scope == PreviousResponseScope::ConnectionLocal
+            && upstream_request.previous_response_id().is_some();
+        // 私有会话摘要仅可由同一 Client Key、同一账号的已验证原生续接沿用。
+        // 单独的外部 previous_response_id 没有这份证明。
+        let verified_native = context.continuation_attempt() == ContinuationAttempt::Native
+            && upstream_request.previous_response_id().is_some()
+            && native_owner.is_some_and(|pin| {
+                pin.client_api_key_id() == context.client_api_key_ref()
+                    && pin.matches(&provider_kind, lease.account_id())
+            });
+        let prior_proxy_session = previous_session
+            .as_ref()
+            .filter(|_| verified_native)
+            .and_then(|state| state.proxy_session.as_deref());
+        if prior_proxy_session
+            .zip(explicit_proxy_session)
+            .is_some_and(|(prior, current)| prior != current)
+        {
+            return Err(continuation_replay_required_error("scope_unavailable"));
+        }
+        let proxy_session = explicit_proxy_session.or(prior_proxy_session);
+        let expected = previous_session
+            .as_ref()
+            .filter(|_| connection_local)
+            .and_then(|state| state.proxy_exit.as_ref());
+        if expected.is_some() && !verified_native {
+            return Err(continuation_replay_required_error("scope_unavailable"));
+        }
+        self.assign_proxy_key(&mut lease, proxy_session, expected, &context)
+            .await?;
+        let lease = Arc::new(lease);
+        let client = self
+            .client_for_request(&context, lease.account())?
+            .for_account_on(lease.account(), lease.egress_route())
+            .map_err(|error| map_client_error(error, UpstreamSendState::NotSent, None).error)?;
+        if lease.session_proxy.is_none()
+            && context.privacy().is_none()
             && middleware_headers.is_empty()
             && !upstream_request.is_guardian()
             && context
@@ -1244,11 +1302,7 @@ impl CodexProvider {
                 context.request_id().as_str(),
             );
         }
-        if let Some(location) = lease
-            .account()
-            .request_location()
-            .or(context.request_location())
-        {
+        if let Some(location) = lease.egress_location().or(context.request_location()) {
             align_structured_location_fields(upstream_request.body_mut(), location);
         }
         let requirement = transport_requirement(&upstream_request);
@@ -1314,6 +1368,15 @@ impl CodexProvider {
         let session_capture =
             (!continuation_requested || previous_session.is_some()).then(|| OpenAiSessionCapture {
                 account_id: lease.account_id().as_str().to_owned(),
+                proxy_exit: lease
+                    .session_proxy
+                    .as_ref()
+                    .map(|assignment| assignment.route.pin()),
+                proxy_session: lease
+                    .session_proxy
+                    .as_ref()
+                    .and(proxy_session)
+                    .map(str::to_owned),
                 oauth_identity,
                 credential_revision: matches!(
                     lease.authentication(),
@@ -1359,8 +1422,6 @@ impl CodexProvider {
             happy_first_token: self.happy_first_token.clone(),
             installation_id,
             client: client
-                .for_account(lease.account())
-                .map_err(|error| map_client_error(error, UpstreamSendState::NotSent, None).error)?
                 .with_responses_api_base_url(lease.authentication().responses_api_base_url())
                 .with_routing_affinity(guardian_parent.map(|(_, affinity)| affinity))
                 .with_connection_budget(context.connection_budget().clone())

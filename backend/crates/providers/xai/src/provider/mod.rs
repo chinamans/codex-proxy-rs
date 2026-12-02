@@ -109,6 +109,7 @@ pub struct GrokBuildProvider {
 }
 
 struct PreparedGrokAttempt {
+    proxy_session: Option<String>,
     generate: GenerateRequest,
     middleware_headers: Vec<MiddlewareHeader>,
     previous_session: Option<XaiSessionState>,
@@ -119,6 +120,7 @@ struct PreparedGrokAttempt {
 }
 
 struct SelectedGrokAttempt {
+    proxy_session: Option<String>,
     upstream_model: UpstreamModelId,
     selected: SelectedGrokSession,
     account_selection_wait_ms: u64,
@@ -342,14 +344,13 @@ impl GrokBuildProvider {
             }
             Err(error) => return Err(error),
         };
+        let proxy_session = facts.proxy_session.clone();
         let selection_started_at = Instant::now();
         let selected = select_grok_session(
             self.selector.as_ref(),
             candidate,
-            &facts.model,
+            facts,
             &context,
-            facts.account,
-            facts.affinity,
             native_error.is_some(),
         )
         .await
@@ -363,6 +364,7 @@ impl GrokBuildProvider {
         let account_selection_wait_ms =
             u64::try_from(selection_started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
         Ok(SelectedGrokAttempt {
+            proxy_session,
             upstream_model: upstream_model.clone(),
             selected,
             account_selection_wait_ms,
@@ -378,6 +380,7 @@ impl GrokBuildProvider {
         selected: SelectedGrokAttempt,
     ) -> Result<ProviderStream, ProviderError> {
         let SelectedGrokAttempt {
+            proxy_session,
             upstream_model,
             selected,
             account_selection_wait_ms,
@@ -406,6 +409,7 @@ impl GrokBuildProvider {
         let operation_account = merge_frozen_account_owner(&context, operation_account)?;
         validate_selected_grok_account(&selected, &context, operation_account.as_ref())?;
         let prepared = PreparedGrokAttempt {
+            proxy_session,
             generate,
             middleware_headers,
             previous_session,
@@ -426,6 +430,7 @@ impl GrokBuildProvider {
         prepared: PreparedGrokAttempt,
     ) -> Result<ProviderStream, ProviderError> {
         let PreparedGrokAttempt {
+            proxy_session,
             generate,
             middleware_headers,
             previous_session,
@@ -499,6 +504,7 @@ impl GrokBuildProvider {
         ) || previous_session.is_some())
         .then(|| GrokSessionCapture {
             previous: previous_session,
+            proxy_session,
             request_input,
             instructions,
             response_stored: upstream_request
@@ -547,6 +553,7 @@ impl GrokBuildProvider {
         prepared: PreparedGrokAttempt,
     ) -> Result<ProviderStream, ProviderError> {
         let PreparedGrokAttempt {
+            proxy_session: _,
             generate,
             middleware_headers,
             previous_session,
@@ -632,6 +639,27 @@ struct GrokSelectionFacts {
     model: UpstreamModelId,
     account: Option<ProviderAccountId>,
     affinity: Option<GrokSessionAffinityKey>,
+    proxy_session: Option<String>,
+}
+
+// 提示缓存键和首句仅供上游缓存；它们不能证明两个请求属于同一个会话。
+fn grok_proxy_session(
+    generate: &GenerateRequest,
+    context: &AttemptContext,
+    previous: Option<&XaiSessionState>,
+) -> Option<String> {
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+    use sha2::{Digest as _, Sha256};
+    if let Some(root) = previous.and_then(|state| state.proxy_session.clone()) {
+        return Some(root);
+    }
+    let raw = crate::transport::explicit_proxy_session_seed(generate)?;
+    let mut digest = Sha256::new();
+    digest.update(b"xai:proxy-root:v1\0");
+    digest.update(context.client_api_key_ref().as_str().as_bytes());
+    digest.update(b"\0");
+    digest.update(raw.as_bytes());
+    Some(URL_SAFE_NO_PAD.encode(digest.finalize()))
 }
 
 fn grok_selection_facts(
@@ -693,25 +721,27 @@ fn grok_selection_facts(
             None,
         )
     };
+    let proxy_session = (generate.protocol_payload().protocol() == OPENAI_PROTOCOL)
+        .then(|| grok_proxy_session(generate, context, previous_session.as_ref()))
+        .flatten();
     Ok(GrokSelectionFacts {
         model: UpstreamModelId::new(selection_model).map_err(|_| protocol_not_sent())?,
         account: operation_account,
         affinity,
+        proxy_session,
     })
 }
 
 async fn select_grok_session(
     selector: &dyn GrokSessionSelector,
     candidate: &ProviderCandidate,
-    wire_upstream_model: &UpstreamModelId,
+    facts: GrokSelectionFacts,
     context: &AttemptContext,
-    operation_account: Option<ProviderAccountId>,
-    affinity: Option<GrokSessionAffinityKey>,
     adapter_required: bool,
 ) -> Result<SelectedGrokSession, ProviderError> {
-    let required_account = context.required_account().cloned().or(operation_account);
+    let required_account = context.required_account().cloned().or(facts.account);
     let mut selection = GrokSessionSelection::new(
-        wire_upstream_model.clone(),
+        facts.model,
         context.excluded_accounts().clone(),
         required_account.clone(),
         context.account_selection_policy(),
@@ -727,7 +757,8 @@ async fn select_grok_session(
         context.attempt_index(),
     )
     .with_eligibility_policy(context.account_eligibility())
-    .with_affinity(affinity);
+    .with_affinity(facts.affinity);
+    selection.proxy_session = facts.proxy_session;
     selection.upstream_context = Some(context.clone());
     selection.adapter_required = adapter_required;
     if context.deadline().is_elapsed() {

@@ -40,6 +40,7 @@ mod query_budget;
 mod retention;
 mod runtime_settings;
 mod schema_integrity;
+mod session_proxy_pool;
 mod snapshot;
 mod snapshots;
 mod usage_data;

@@ -22,6 +22,7 @@ mod proxies;
 mod query_pattern;
 mod retention;
 mod runtime_settings;
+mod session_proxy_pool;
 mod snapshot;
 mod usage_data;
 mod usage_facts;
@@ -49,6 +50,9 @@ pub use proxies::PgProxyRepository;
 use query_pattern::literal_contains_pattern;
 pub use retention::*;
 pub use runtime_settings::*;
+pub use session_proxy_pool::{
+    PgSessionProxyPoolRepository, SessionProxyPoolRuntimeRoute, SessionProxyPoolRuntimeSnapshot,
+};
 pub use snapshot::*;
 pub use usage_data::PgUsageDataStore;
 pub(crate) use usage_facts::{

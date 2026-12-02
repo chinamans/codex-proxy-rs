@@ -387,6 +387,35 @@ async fn deployment_proxy_routes_managed_http_and_account_probes() {
         assert_eq!(observed(probe.test(ProbeRoute::Direct, false).await), 1);
         assert_eq!(http(origin.clone(), Some(&selected)).await, 203);
         assert_eq!(http(origin, None).await, 200);
+        let direct = gateway_host::outbound::HttpExit::Direct;
+        assert_eq!(
+            managed
+                .open_routed(
+                    request(outside.clone()),
+                    direct,
+                    &local_network(),
+                    Duration::from_secs(2),
+                    None
+                )
+                .await
+                .unwrap()
+                .status,
+            200
+        );
+        // 测试服务器不升级连接；握手响应的状态码标识实际接收请求的出口
+        assert_eq!(
+            managed
+                .open_websocket_routed(
+                    request(outside.clone()),
+                    direct,
+                    &local_network(),
+                    Duration::from_secs(2)
+                )
+                .await
+                .unwrap()
+                .status,
+            200
+        );
         let expect_env = std::env::var_os("HTTP_PROXY").is_some();
         assert_eq!(
             http(outside, None).await,

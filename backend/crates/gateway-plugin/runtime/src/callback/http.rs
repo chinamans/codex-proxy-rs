@@ -98,7 +98,20 @@ impl HttpCallbacks<'_> {
         }
         let timeout = call.timeout()?;
         let attempt = call.start_upstream(upstream_purpose)?;
-        let response = client.open(request, proxy, network, timeout).await;
+        let exit = if upstream_purpose.is_some()
+            && self
+                .scope
+                .upstream
+                .as_ref()
+                .is_some_and(|managed| managed.account.force_direct())
+        {
+            gateway_host::outbound::HttpExit::Direct
+        } else {
+            proxy.into()
+        };
+        let response = client
+            .open_routed(request, exit, network, timeout, None)
+            .await;
         attempt.finish_http(
             response
                 .as_ref()

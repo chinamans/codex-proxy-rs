@@ -34,3 +34,32 @@ export function saveForkSettings(revision: string, values: ForkSettingsValues, o
     ...options,
   })
 }
+
+export interface SessionProxyPoolSettings {
+  revision: number
+  enabled: boolean
+  bindingStrategy: 'account_first' | 'session_first'
+  maxSessionsPerProxy: number
+  idleTtlMinutes: number
+  memberIds: string[]
+}
+export interface SessionProxyPoolMember {
+  id: string
+  name: string
+  enabled: boolean
+  lastTestAt: string | null
+  lastTestAtDisplay: string | null
+  lastTestSuccess: boolean | null
+  lastTestLatencyMs: number | null
+}
+export interface SessionProxyPoolOverview {
+  settings: SessionProxyPoolSettings
+  members: SessionProxyPoolMember[]
+  occupancy: Record<string, number> | null
+}
+export function getSessionProxyPool(options: RequestOptions = {}) {
+  return request<SessionProxyPoolOverview>({ url: '/api/admin/settings/session-proxy-pool', method: 'GET', ...options })
+}
+export function saveSessionProxyPool(data: SessionProxyPoolSettings) {
+  return request<SessionProxyPoolOverview>({ url: '/api/admin/settings/session-proxy-pool', method: 'POST', data })
+}

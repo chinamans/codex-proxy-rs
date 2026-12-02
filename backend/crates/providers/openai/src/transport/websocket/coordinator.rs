@@ -167,7 +167,7 @@ pub(crate) async fn prepare_response_create_request_with_pool(
             &key,
             required_response_id,
             request.codex_search_declared == Some(true),
-            request.connection().outbound_proxy.as_ref(),
+            request.connection().egress_route.proxy(),
             downstream_cancellation,
             request.connection(),
         )
@@ -247,7 +247,7 @@ async fn prepare_unpooled_websocket(
     capacity_pool: Option<&CodexWebSocketPool>,
 ) -> Result<WebSocketFastPath<PreparedWebSocket>, CodexWebSocketExchangeError> {
     let proxy_permit = if let Some(pool) = capacity_pool {
-        pool.acquire_proxy_capacity(request.connection().outbound_proxy.as_ref(), None)
+        pool.acquire_proxy_capacity(request.connection().egress_route.proxy(), None)
             .await?
     } else {
         None

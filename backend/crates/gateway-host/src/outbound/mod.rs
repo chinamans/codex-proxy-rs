@@ -5,6 +5,7 @@ mod http;
 mod network;
 mod websocket;
 
+pub use gateway_egress::Route as HttpExit;
 pub use http::{HttpBody, HttpClient, HttpError, HttpErrorKind, HttpRequest, HttpResponse};
 pub use network::{DnsResolver, NetworkPolicy};
 pub use websocket::{ManagedWebSocket, WebSocketMessage, WebSocketResponse};

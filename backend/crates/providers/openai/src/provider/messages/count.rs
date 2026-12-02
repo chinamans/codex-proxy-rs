@@ -74,6 +74,19 @@ impl CodexProvider {
                             _ => false,
                         };
                         if native {
+                            let mut lease = lease;
+                            let affinity = crate::credential::messages_wire_affinity(
+                                &body,
+                                count.payload().context(),
+                                &headers,
+                                terminal_context.client_api_key_ref(),
+                            );
+                            self.assign_session_proxy(
+                                &mut lease,
+                                affinity.as_ref(),
+                                &terminal_context,
+                            )
+                            .await?;
                             self.messages_stream(
                                 body,
                                 count.payload().context().clone(),

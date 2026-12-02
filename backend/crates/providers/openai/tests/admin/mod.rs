@@ -2168,11 +2168,23 @@ pub(crate) async fn initialized_test_bundle(
     accounts: Arc<MemoryAccountStore>,
     base_url: String,
 ) -> provider_openai::ProviderBundle {
+    initialized_test_bundle_with_pool(accounts, base_url, None).await
+}
+
+pub(crate) async fn initialized_test_bundle_with_pool(
+    accounts: Arc<MemoryAccountStore>,
+    base_url: String,
+    pool: Option<Arc<dyn gateway_core::provider_ports::SessionProxyPoolPort>>,
+) -> provider_openai::ProviderBundle {
     let mut config = valid_config();
     config.config.api.base_url = base_url;
+    let mut ports = provider_ports_with(accounts, Arc::new(TestOAuthPending::default()));
+    if let Some(pool) = pool {
+        ports = ports.with_session_proxy_pool(pool);
+    }
     provider_openai::initialize(
         config.config.clone(),
-        provider_ports_with(accounts, Arc::new(TestOAuthPending::default())),
+        ports,
         Arc::new(gateway_core::account::UpstreamInfoReader::default()),
     )
     .await

@@ -267,9 +267,13 @@ pub(super) async fn dispatch(
             let url = request.url.clone();
             let attempt = scope.start_upstream(Some(UpstreamPathPurpose::Inference));
             let response = client
-                .open_websocket(
+                .open_websocket_routed(
                     request,
-                    managed.account.outbound_proxy(),
+                    if managed.account.force_direct() {
+                        gateway_host::outbound::HttpExit::Direct
+                    } else {
+                        managed.account.outbound_proxy().into()
+                    },
                     network,
                     timeout()?,
                 )

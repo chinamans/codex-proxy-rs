@@ -227,6 +227,7 @@ onScopeDispose(() => {
 <template>
   <div
     ref="toggleEl"
+    :data-sidebar-dock="storedPosition.side"
     class="fixed top-0 left-0 z-40 min-[961px]:hidden"
     :class="positionReady ? 'opacity-100' : 'opacity-0'"
     :style="toggleStyle"
@@ -248,3 +249,16 @@ onScopeDispose(() => {
     </button>
   </div>
 </template>
+
+<style scoped>
+/* 需要避开浮钮的内容按当前停靠侧留白 */
+@media (width < 961px) {
+  :global([data-sidebar-dock='left'] ~ main) {
+    --sidebar-inset-left: calc(env(safe-area-inset-left, 0px) + 3rem);
+  }
+
+  :global([data-sidebar-dock='right'] ~ main) {
+    --sidebar-inset-right: calc(env(safe-area-inset-right, 0px) + 3rem);
+  }
+}
+</style>

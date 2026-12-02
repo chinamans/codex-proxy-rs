@@ -49,6 +49,19 @@ impl CodexProvider {
                 )
                 .await
                 .map_err(map_selection_error)?;
+            selected.source_proxy_affinity = if source == OPENAI_PROTOCOL {
+                account_session_with_headers(
+                    generate.protocol_payload().body(),
+                    generate.protocol_payload().context(),
+                    &headers,
+                )
+                .as_deref()
+                .and_then(|id| {
+                    crate::credential::codex_root_session(id, context.client_api_key_ref())
+                })
+            } else {
+                affinity
+            };
         }
         if selected.lease.authentication().api_protocol() == ApiKeyProtocol::Messages {
             if context.continuation_attempt() == ContinuationAttempt::Native
@@ -144,10 +157,13 @@ impl CodexProvider {
         selected: SelectedGenerate,
     ) -> Result<ProviderStream, ProviderError> {
         let SelectedGenerate {
-            lease,
+            mut lease,
             account_selection_wait_ms,
+            source_proxy_affinity,
             ..
         } = selected;
+        self.assign_session_proxy(&mut lease, source_proxy_affinity.as_ref(), &context)
+            .await?;
         self.messages_stream(
             body,
             source_context,
@@ -197,7 +213,7 @@ impl CodexProvider {
         ));
         let client = self
             .client_for_request(&context, lease.account())?
-            .for_account(lease.account())
+            .for_account_on(lease.account(), lease.egress_route())
             .map_err(|error| map_client_error(error, UpstreamSendState::NotSent, None).error)?
             .with_messages_api_base_url(&authentication.configuration.base_url)
             .with_connection_budget(context.connection_budget().clone())

@@ -27,6 +27,7 @@ pub mod quota_forecast_sampling;
 pub mod quota_history;
 pub mod reset_credit_automation;
 pub mod retention;
+pub mod session_proxy_pool;
 pub mod settings;
 pub mod system;
 pub mod upstream_info;

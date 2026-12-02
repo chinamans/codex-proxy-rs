@@ -16,6 +16,7 @@ pub mod provider;
 pub mod proxy;
 pub mod reset_credit_automation;
 pub mod retention;
+pub mod session_proxy_pool;
 pub mod store;
 pub mod system;
 pub mod usage_data;

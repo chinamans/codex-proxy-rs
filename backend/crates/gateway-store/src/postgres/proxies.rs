@@ -38,15 +38,27 @@ const SELECT: &str = "select p.*,
 
 #[derive(Clone)]
 pub struct PgProxyRepository {
-    pool: PgPool,
+    pub(super) pool: PgPool,
+    pub(super) session_proxy_usage:
+        Option<Arc<dyn gateway_admin::ports::session_proxy_pool::SessionProxyPoolUsage>>,
     import_slots: Arc<Semaphore>,
 }
 
 impl PgProxyRepository {
     #[must_use]
+    pub fn with_session_proxy_usage(
+        mut self,
+        usage: Arc<dyn gateway_admin::ports::session_proxy_pool::SessionProxyPoolUsage>,
+    ) -> Self {
+        self.session_proxy_usage = Some(usage);
+        self
+    }
+
+    #[must_use]
     pub fn new(pool: PgPool) -> Self {
         Self {
             pool,
+            session_proxy_usage: None,
             import_slots: Arc::new(Semaphore::new(4)),
         }
     }
@@ -416,6 +428,12 @@ async fn audit(
 
 #[async_trait]
 impl ProxyStore for PgProxyRepository {
+    fn session_proxy_pool(
+        &self,
+    ) -> Option<&dyn gateway_admin::ports::session_proxy_pool::SessionProxyPoolStore> {
+        Some(self)
+    }
+
     async fn remove_account(
         &self,
         proxy_id: &str,

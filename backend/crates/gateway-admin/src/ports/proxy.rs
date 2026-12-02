@@ -21,6 +21,10 @@ pub trait PluginProxyAccess: Send + Sync {
 
 #[async_trait]
 pub trait ProxyStore: Send + Sync {
+    fn session_proxy_pool(&self) -> Option<&dyn super::session_proxy_pool::SessionProxyPoolStore> {
+        None
+    }
+
     /// 在凭据交换到提交期间保护选定代理的连接配置和测试结果
     async fn reserve_import(&self, id: &str) -> AdminStoreResult<ProxyImportReservation>;
     async fn list(&self, query: ProxyListQuery) -> AdminStoreResult<ProxyPage>;

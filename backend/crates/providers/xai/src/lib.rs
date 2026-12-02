@@ -154,6 +154,7 @@ pub async fn initialize(ports: ProviderStorePorts) -> Result<ProviderBundle, Xai
             Arc::clone(&cooldowns),
             Arc::clone(&account_feedback),
         )
+        .with_session_proxy_pool(ports.session_proxy_pool())
         .with_dispatch_limiter(dispatch_limiter.clone()),
     );
     let inference: Arc<dyn GrokInferenceTransport> = Arc::new(

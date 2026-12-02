@@ -437,6 +437,34 @@ fn selection_failure(error: &GrokSessionSelectorError) -> ProviderError {
             "The available accounts are busy.".to_owned(),
             "account_capacity_busy",
         ),
+        GrokSessionSelectorError::SessionProxy(error) => {
+            use gateway_core::provider_ports::SessionProxyError;
+            let (kind, code) = match error {
+                SessionProxyError::Full => (
+                    ProviderErrorKind::AccountCapacityUnavailable,
+                    "session_proxy_full",
+                ),
+                SessionProxyError::Conflict => (
+                    ProviderErrorKind::SessionPolicyRestricted,
+                    "session_proxy_conflict",
+                ),
+                SessionProxyError::Unavailable => (
+                    ProviderErrorKind::ProviderInfrastructureUnavailable,
+                    "session_proxy_unavailable",
+                ),
+            };
+            return provider_error(kind, UpstreamSendState::NotSent)
+                .with_diagnostic(
+                    ProviderDiagnostic::new(error.to_string())
+                        .with_classification("admission", code),
+                )
+                .with_client_visible_upstream_error(ClientVisibleUpstreamError::new(
+                    error.to_string(),
+                    Some(code.to_owned()),
+                    Some("account_unavailable_error".to_owned()),
+                ))
+                .with_retry_prohibited();
+        }
         GrokSessionSelectorError::NoEligibleSession => (
             ProviderErrorKind::NoEligibleAccount,
             None,

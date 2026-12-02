@@ -91,7 +91,7 @@ impl CodexWebSocketConnection {
             endpoint,
             headers,
             permessage_deflate: true,
-            outbound_proxy: None,
+            egress_route: gateway_egress::OwnedRoute::Deployment,
             connection_budget: None,
         }
     }
@@ -295,7 +295,7 @@ async fn dial_account(
     let port = endpoint.port_or_known_default().ok_or_else(invalid)?;
     *proxy_hint = Some(ProxyConnectionHint::InvalidConfiguration);
     let Some(proxy) =
-        gateway_egress::for_destination(connection.outbound_proxy.as_ref(), &endpoint)
+        gateway_egress::for_destination_on(connection.egress_route.as_route(), &endpoint)
             .map_err(|_| invalid())?
     else {
         *proxy_hint = None;

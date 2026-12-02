@@ -4,6 +4,7 @@ mod outbound;
 mod replay_tool_names;
 mod scheduling;
 mod selection_retry;
+mod session_proxy;
 mod timing;
 
 use gateway_core::engine::probe::AccountProbeTarget;

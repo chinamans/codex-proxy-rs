@@ -181,8 +181,20 @@ impl HttpClient {
         timeout: Duration,
         scope: Option<&str>,
     ) -> Result<HttpResponse, HttpError> {
+        self.open_routed(request, proxy.into(), network, timeout, scope)
+            .await
+    }
+
+    pub async fn open_routed(
+        &self,
+        request: HttpRequest,
+        exit: gateway_egress::Route<'_>,
+        network: &NetworkPolicy,
+        timeout: Duration,
+        scope: Option<&str>,
+    ) -> Result<HttpResponse, HttpError> {
         let response = self
-            .send(request, proxy, network, timeout, scope, None)
+            .send(request, exit, network, timeout, scope, None)
             .await?;
         Ok(response.into_http())
     }
@@ -190,7 +202,7 @@ impl HttpClient {
     pub(super) async fn send(
         &self,
         request: HttpRequest,
-        proxy: Option<&OutboundProxy>,
+        exit: gateway_egress::Route<'_>,
         network: &NetworkPolicy,
         timeout: Duration,
         scope: Option<&str>,
@@ -216,7 +228,7 @@ impl HttpClient {
         {
             return Err(HttpError::invalid("URL"));
         }
-        let proxy = gateway_egress::for_destination(proxy, &url)
+        let proxy = gateway_egress::for_destination_on(exit, &url)
             .map_err(|_| HttpError::invalid("proxy"))?;
         let method = Method::from_bytes(request.method.as_bytes())
             .map_err(|_| HttpError::invalid("method"))?;

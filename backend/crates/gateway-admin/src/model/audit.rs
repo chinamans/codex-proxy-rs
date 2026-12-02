@@ -10,6 +10,7 @@ pub enum MutationAuditOperation {
     ModelPricingSync,
     ModelPricingUpdate,
     RuntimeSettingsReplace,
+    SessionProxyPoolReplace,
     AdminApiKeyChanged { exists: bool },
     AccountGroupCreate,
     AccountGroupUpdate,
@@ -63,6 +64,7 @@ impl MutationAuditOperation {
     #[must_use]
     pub const fn classification(self) -> (&'static str, &'static str) {
         match self {
+            Self::SessionProxyPoolReplace => ("configure", "session_proxy_pool"),
             Self::ModelPricingSync => ("pricing.sync", "model_pricing"),
             Self::ModelPricingUpdate => ("pricing.update", "model_pricing"),
             Self::RuntimeSettingsReplace => ("settings.replace", "runtime_settings"),

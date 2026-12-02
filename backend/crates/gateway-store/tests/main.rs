@@ -6,6 +6,8 @@ mod config;
 mod lease_renewal;
 mod postgres;
 mod redis;
+mod session_proxy_pool;
+mod session_proxy_probe;
 mod support;
 
 use gateway_store::StoreResult;

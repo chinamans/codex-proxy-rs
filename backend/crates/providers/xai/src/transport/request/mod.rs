@@ -22,6 +22,7 @@ pub(super) use history::strip_invalid_encrypted_reasoning_from_body;
 pub(crate) use response::GrokResponseTransform;
 
 use history::*;
+pub(crate) use identity::explicit_proxy_session_seed;
 use identity::*;
 use parameters::*;
 use schema::*;

@@ -41,5 +41,10 @@ pub use oauth::{
     NewOAuthPendingFlow, OAuthPendingBinding, OAuthPendingClaimOutcome, OAuthPendingConsumeOutcome,
     OAuthPendingFlowPort, OAuthPendingPutOutcome, OAuthPendingReleaseOutcome,
 };
+mod session_proxy;
+pub use session_proxy::{
+    SessionProxyAssignment, SessionProxyError, SessionProxyPin, SessionProxyPoolPort,
+    SessionProxyRoute,
+};
 mod bundle;
 pub use bundle::ProviderStorePorts;

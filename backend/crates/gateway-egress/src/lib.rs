@@ -1,4 +1,4 @@
-//! 网关 HTTP 与 WebSocket 出口：业务指定的代理优先，否则按目的地址使用部署环境
+//! 网关 HTTP 与 WebSocket 的部署出口、强制直连及显式代理
 
 use std::sync::OnceLock;
 
@@ -64,11 +64,66 @@ fn environment() -> Result<&'static Environment, InvalidOutboundProxy> {
     ENV.get_or_init(Environment::load).as_ref().map_err(|e| *e)
 }
 
+/// 显式直连不能降为部署默认：部署本身可能配置了代理
+#[derive(Debug, Clone, Copy, Default)]
+pub enum OutboundRoute<P> {
+    #[default]
+    Deployment,
+    Direct,
+    Proxy(P),
+}
+
+pub type Route<'a> = OutboundRoute<&'a OutboundProxy>;
+pub type OwnedRoute = OutboundRoute<OutboundProxy>;
+
+impl OwnedRoute {
+    pub fn as_route(&self) -> Route<'_> {
+        match self {
+            Self::Deployment => Route::Deployment,
+            Self::Direct => Route::Direct,
+            Self::Proxy(proxy) => Route::Proxy(proxy),
+        }
+    }
+
+    pub fn proxy(&self) -> Option<&OutboundProxy> {
+        match self {
+            Self::Proxy(proxy) => Some(proxy),
+            _ => None,
+        }
+    }
+}
+
+impl Route<'_> {
+    pub fn into_owned(self) -> OwnedRoute {
+        match self {
+            Self::Deployment => OwnedRoute::Deployment,
+            Self::Direct => OwnedRoute::Direct,
+            Self::Proxy(proxy) => OwnedRoute::Proxy(proxy.clone()),
+        }
+    }
+}
+
+impl<'a> From<Option<&'a OutboundProxy>> for Route<'a> {
+    fn from(proxy: Option<&'a OutboundProxy>) -> Self {
+        proxy.map_or(Self::Deployment, Self::Proxy)
+    }
+}
+
 /// 每个请求（包括重定向）按目标匹配环境代理；显式代理不受 NO_PROXY 影响
 pub fn http_client(proxy: Option<&OutboundProxy>) -> Result<ClientBuilder, InvalidOutboundProxy> {
+    http_client_on(proxy.into())
+}
+
+pub fn http_client_on(route: Route<'_>) -> Result<ClientBuilder, InvalidOutboundProxy> {
     let mut builder = Client::builder().no_proxy();
-    if let Some(proxy) = proxy {
-        return Ok(builder.proxy(Proxy::all(proxy.expose_url()).map_err(|_| InvalidOutboundProxy)?));
+    match route {
+        Route::Direct => return Ok(builder),
+        Route::Proxy(proxy) => {
+            return Ok(
+                builder.proxy(Proxy::all(proxy.expose_url()).map_err(|_| InvalidOutboundProxy)?)
+            );
+        }
+        Route::Deployment => {}
     }
     let env = environment()?;
     let bypass = NoProxy::from_string(&env.no_proxy);
@@ -94,8 +149,17 @@ pub fn for_destination<'a>(
     proxy: Option<&'a OutboundProxy>,
     url: &Url,
 ) -> Result<Option<&'a OutboundProxy>, InvalidOutboundProxy> {
-    if proxy.is_some() {
-        return Ok(proxy);
+    for_destination_on(proxy.into(), url)
+}
+
+pub fn for_destination_on<'a>(
+    route: Route<'a>,
+    url: &Url,
+) -> Result<Option<&'a OutboundProxy>, InvalidOutboundProxy> {
+    match route {
+        Route::Direct => return Ok(None),
+        Route::Proxy(proxy) => return Ok(Some(proxy)),
+        Route::Deployment => {}
     }
     let env = environment()?;
     let (scheme, proxy) = match url.scheme() {

@@ -34,6 +34,8 @@ mod bundle;
 mod config;
 mod error;
 mod lease_renewal;
+mod session_proxy_pool;
+mod session_proxy_probe;
 mod value;
 mod workers;
 

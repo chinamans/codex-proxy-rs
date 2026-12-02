@@ -22,6 +22,13 @@ pub struct StoreBundle {
 }
 
 impl StoreBundle {
+    pub fn session_proxy_probe_worker(
+        &self,
+        probe: Arc<dyn gateway_admin::ports::proxy::ProxyProbe>,
+    ) -> StoreResult<WorkerContribution> {
+        crate::session_proxy_probe::worker(self.pool.clone(), probe)
+    }
+
     /// 只在启动 HTTP 服务时读取部署标记，命令行只读模式不依赖新迁移
     pub async fn peer_routing_id(&self) -> StoreResult<uuid::Uuid> {
         sqlx::query_scalar("select peer_routing_id from runtime_settings where id = 1")
@@ -195,7 +202,17 @@ async fn connect(
         pool.clone(),
         observability_query_budget.clone(),
     ));
-    let proxies = Arc::new(postgres::PgProxyRepository::new(pool.clone()));
+    let session_proxies = Arc::new(crate::session_proxy_pool::SessionProxyCoordinator::new(
+        pool.clone(),
+        redis::session_proxy_pool::RedisSessionProxyPool::new(
+            redis_connection.clone(),
+            REDIS_NAMESPACE,
+        )?,
+    ));
+    let proxies = Arc::new(
+        postgres::PgProxyRepository::new(pool.clone())
+            .with_session_proxy_usage(session_proxies.clone()),
+    );
     let admin_ports = AdminStorePorts::new(
         AdminAccountStorePorts::new(
             Arc::new(postgres::PgAdminAccountStore::new(
@@ -309,6 +326,7 @@ async fn connect(
         diagnostics.clone(),
     )
     .with_handoffs(handoffs)
+    .with_session_proxy_pool(session_proxies)
     .with_dispatch_store(Arc::new(redis::RedisAccountDispatchStore::new(
         redis_connection.clone(),
         REDIS_NAMESPACE,

@@ -72,6 +72,15 @@ async fn list_proxies(
 
 #[async_trait]
 pub trait ProxiesService: Send + Sync {
+    async fn session_proxy_pool(
+        &self,
+    ) -> Result<crate::model::session_proxy_pool::SessionProxyPoolOverview, AdminError>;
+    async fn replace_session_proxy_pool(
+        &self,
+        settings: crate::model::session_proxy_pool::SessionProxyPoolSettings,
+        context: &MutationContext,
+    ) -> Result<crate::model::session_proxy_pool::SessionProxyPoolOverview, AdminError>;
+
     async fn ipv6_policy(&self) -> Result<Ipv6ImportPolicy, AdminError>;
     async fn set_ipv6_policy(
         &self,
@@ -181,6 +190,49 @@ impl DefaultProxiesService {
 
 #[async_trait]
 impl ProxiesService for DefaultProxiesService {
+    async fn session_proxy_pool(
+        &self,
+    ) -> Result<crate::model::session_proxy_pool::SessionProxyPoolOverview, AdminError> {
+        self.store
+            .session_proxy_pool()
+            .ok_or_else(|| AdminError::unavailable("会话代理池配置不可用"))?
+            .load()
+            .await
+            .map_err(|error| map_store_error(error, "会话代理池"))
+    }
+
+    async fn replace_session_proxy_pool(
+        &self,
+        settings: crate::model::session_proxy_pool::SessionProxyPoolSettings,
+        context: &MutationContext,
+    ) -> Result<crate::model::session_proxy_pool::SessionProxyPoolOverview, AdminError> {
+        settings.validate()?;
+        let store = self
+            .store
+            .session_proxy_pool()
+            .ok_or_else(|| AdminError::unavailable("会话代理池配置不可用"))?;
+        let revision =
+            store
+                .replace(&settings, context)
+                .await
+                .map_err(|error| match error.kind() {
+                    AdminStoreErrorKind::Invalid => {
+                        AdminError::invalid("所选代理不存在、已禁用或为独占 IPv6 出口")
+                            .with_source(error)
+                    }
+                    AdminStoreErrorKind::StaleRevision => {
+                        AdminError::conflict("会话代理池配置已更新，请刷新后再保存")
+                            .with_source(error)
+                    }
+                    _ => map_store_error(error, "会话代理池"),
+                })?;
+        publish_committed(self.snapshot.as_ref(), revision).await?;
+        store
+            .load()
+            .await
+            .map_err(|error| map_store_error(error, "会话代理池"))
+    }
+
     async fn ipv6_status(&self) -> Result<Ipv6Status, AdminError> {
         match self.ipv6_controller.as_ref() {
             Some(controller) => controller.status().await,

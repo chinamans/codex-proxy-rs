@@ -104,6 +104,11 @@ pub async fn run() -> Result<(), BootstrapError> {
             gateway_admin::ProviderUsageBillingProjector::new(providers.admin.clone()),
         ))
     );
+    let proxy_probe = host.proxy_probe(provider_openai::build_reqwest_client_with_custom_ca);
+    let session_proxy_probe_worker = or_shutdown!(
+        plugin_runtime,
+        store.session_proxy_probe_worker(proxy_probe.clone())
+    );
     let mut admin = or_shutdown!(
         plugin_runtime,
         gateway_admin::initialize_with_plugin_accounts(
@@ -123,7 +128,7 @@ pub async fn run() -> Result<(), BootstrapError> {
                 pricing_source: std::sync::Arc::new(gateway_host::pricing::ModelsDevPricing),
                 snapshot: core.snapshot_control(),
                 account_probe: core.account_probe(),
-                proxy_probe: host.proxy_probe(provider_openai::build_reqwest_client_with_custom_ca),
+                proxy_probe,
                 ipv6_controller: or_shutdown!(plugin_runtime, host.ipv6_controller()),
                 client_distribution: host.client_distribution_resolver(),
                 system: host.system_operations(),
@@ -202,6 +207,7 @@ pub async fn run() -> Result<(), BootstrapError> {
 
     let mut plan = store.take_worker_contributions();
     plan.push(analytics_worker);
+    plan.push(session_proxy_probe_worker);
     plan.push(or_shutdown!(
         plugin_runtime,
         gateway_host::retention::worker(store.retention())

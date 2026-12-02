@@ -7,6 +7,8 @@ use crate::transport::GrokReplayItem;
 pub(super) struct XaiSessionState {
     pub(super) account_id: String,
     pub(super) session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) proxy_session: Option<String>,
     pub(super) transcript: Vec<XaiReplayItem>,
     pub(super) instructions: Option<Value>,
     pub(super) response_stored: bool,
@@ -27,6 +29,7 @@ pub(super) struct GrokSessionCapture {
     pub(super) response_stored: bool,
     pub(super) account_id: String,
     pub(super) session_id: Option<String>,
+    pub(super) proxy_session: Option<String>,
     pub(super) output_items: BTreeMap<u32, Value>,
 }
 
@@ -295,6 +298,7 @@ pub(super) fn attach_xai_session_update(
     let state = XaiSessionState {
         account_id: capture.account_id,
         session_id: capture.session_id,
+        proxy_session: capture.proxy_session,
         transcript,
         instructions: capture.instructions,
         response_stored: capture.response_stored,

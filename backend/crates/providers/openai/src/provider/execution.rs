@@ -247,7 +247,6 @@ impl CodexProvider {
                 .await
                 .map_err(map_selection_error)?;
         }
-        let lease = Arc::new(lease);
         let payload = match &operation {
             Operation::GenerateImage(image) => {
                 let Operation::GenerateImage(original) = &request.operation else {
@@ -307,6 +306,9 @@ impl CodexProvider {
                 .await
                 .map_err(map_selection_error)?;
         }
+        self.assign_session_proxy(&mut lease, affinity.as_ref(), &context)
+            .await?;
+        let lease = Arc::new(lease);
         let allows_account_state_mutation = lease.allows_account_state_mutation();
         let provider_kind = ProviderKind::new(PROVIDER_NAME)
             .map_err(|_| provider_error(ProviderErrorKind::Protocol, UpstreamSendState::NotSent))?;
@@ -352,7 +354,7 @@ impl CodexProvider {
         let events = cold_json_response_stream(ColdJsonResponse {
             installation_id,
             client: client
-                .for_account(lease.account())
+                .for_account_on(lease.account(), lease.egress_route())
                 .map_err(|error| map_client_error(error, UpstreamSendState::NotSent, None).error)?
                 .with_responses_api_base_url(lease.authentication().responses_api_base_url())
                 .with_middleware_headers(middleware_headers)
@@ -436,6 +438,10 @@ pub(super) struct ColdJsonResponse {
 pub(super) struct OpenAiSessionState {
     pub(super) account_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) proxy_exit: Option<SessionProxyPin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) proxy_session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) credential_revision: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) oauth_identity: Option<String>,
@@ -457,6 +463,8 @@ pub(super) enum OpenAiContinuationScope {
 
 pub(super) struct OpenAiSessionCapture {
     pub(super) account_id: String,
+    pub(super) proxy_exit: Option<SessionProxyPin>,
+    pub(super) proxy_session: Option<String>,
     pub(super) credential_revision: Option<u64>,
     pub(super) oauth_identity: Option<String>,
     pub(super) conversation_id: Option<String>,
@@ -499,6 +507,8 @@ fn encode_openai_session_capture(
     };
     encode_openai_session_state(OpenAiSessionState {
         account_id: capture.account_id.clone(),
+        proxy_exit: capture.proxy_exit.clone(),
+        proxy_session: capture.proxy_session.clone(),
         credential_revision: capture.credential_revision,
         oauth_identity: capture.oauth_identity.clone(),
         conversation_id: capture.conversation_id.clone(),
@@ -598,11 +608,11 @@ pub(super) async fn create_response_attempt(
 
 pub(super) fn map_handshake_attempt_error(
     error: CodexHandshakeAttemptError,
-    account: &ProviderAccount,
+    route: gateway_egress::Route<'_>,
 ) -> MappedProviderFailure {
     match error {
         CodexHandshakeAttemptError::Client(error) => {
-            map_client_error(error, UpstreamSendState::Ambiguous, Some(account))
+            map_client_error(error, UpstreamSendState::Ambiguous, Some(route))
         }
         CodexHandshakeAttemptError::Cancelled => MappedProviderFailure::plain(provider_error(
             ProviderErrorKind::Cancelled,
@@ -696,7 +706,7 @@ pub(super) fn cold_json_response_stream(request: ColdJsonResponse) -> EventStrea
                 error,
             );
         }
-        let response = match response.map_err(|error| map_handshake_attempt_error(error, &active_account)) {
+        let response = match response.map_err(|error| map_handshake_attempt_error(error, request.lease.egress_route())) {
             Ok(response) => response,
             Err(mut failure) => {
                 if let Some(observation) = failure.observation.take() {
@@ -851,7 +861,7 @@ pub(super) fn cold_response_stream(response: ColdResponse) -> EventStream {
         } else { None };
         let encrypted = if ws_response_recovery.encrypted_history {
             response_recovery_slots.try_acquire().ok().and_then(|_permit| {
-                encrypted_history::Attempt::prepare(&request, &active_account, &installation_id, session_transport_key.as_ref(), rejected_ciphertexts)
+                encrypted_history::Attempt::prepare(&request, &active_account, &installation_id, client.egress_key(), session_transport_key.as_ref(), rejected_ciphertexts)
             })
         } else { None };
         let precleaned = encrypted.as_ref().map_or(0, |attempt| attempt.preclean(&mut request));
@@ -931,7 +941,7 @@ pub(super) fn cold_response_stream(response: ColdResponse) -> EventStream {
                     error,
                 );
             }
-            let response = response.map_err(|error| map_handshake_attempt_error(error, &active_account));
+            let response = response.map_err(|error| map_handshake_attempt_error(error, lease.egress_route()));
             let response = match response {
                 Ok(response) => response,
                 Err(mut failure) => {

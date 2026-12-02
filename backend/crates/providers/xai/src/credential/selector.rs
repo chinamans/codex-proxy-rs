@@ -56,6 +56,7 @@ struct RuntimeCooldown {
 
 /// 仅经 Core account port、TTL catalog cache 和 Redis lease 选择一个 OAuth session
 pub struct GrokAccountSessionSelector {
+    session_proxy_pool: Option<Arc<dyn gateway_core::provider_ports::SessionProxyPoolPort>>,
     dispatch_limiter: Option<Arc<gateway_core::provider_ports::AccountDispatchLimiter>>,
     waiting: ConcurrencyWaitQueue<ProviderAccountId>,
     provider_kind: ProviderKind,
@@ -68,6 +69,14 @@ pub struct GrokAccountSessionSelector {
 }
 
 impl GrokAccountSessionSelector {
+    pub(crate) fn with_session_proxy_pool(
+        mut self,
+        pool: Option<Arc<dyn gateway_core::provider_ports::SessionProxyPoolPort>>,
+    ) -> Self {
+        self.session_proxy_pool = pool;
+        self
+    }
+
     pub fn with_dispatch_limiter(
         mut self,
         limiter: Arc<gateway_core::provider_ports::AccountDispatchLimiter>,
@@ -87,6 +96,7 @@ impl GrokAccountSessionSelector {
     ) -> Self {
         Self {
             dispatch_limiter: None,
+            session_proxy_pool: None,
             provider_kind,
             repository,
             catalog_cache,
@@ -448,7 +458,7 @@ impl GrokAccountSessionSelector {
                 {
                     return Err(GrokSessionSelectorError::InvalidSession(None));
                 }
-                let binding = GrokSessionBinding::new(selected_id.as_str())
+                let mut binding = GrokSessionBinding::new(selected_id.as_str())
                     .map_err(|source| {
                         GrokSessionSelectorError::InvalidSession(Some(
                             gateway_core::error::ErrorSource::new(source),
@@ -459,6 +469,27 @@ impl GrokAccountSessionSelector {
                     .account
                     .upstream_user_id()
                     .ok_or(GrokSessionSelectorError::InvalidSession(None))?;
+                let mut proxy_guard = None;
+                if !diagnostic
+                    && let Some(pool) = &self.session_proxy_pool
+                    && let Some(assignment) = pool
+                        .acquire(
+                            &loaded.account,
+                            request.proxy_session.as_deref(),
+                            request.cancellation().clone(),
+                        )
+                        .await?
+                {
+                    binding = match assignment.route {
+                        gateway_core::provider_ports::SessionProxyRoute::Direct => {
+                            binding.with_direct_exit()
+                        }
+                        gateway_core::provider_ports::SessionProxyRoute::Proxy {
+                            proxy, ..
+                        } => binding.with_outbound_proxy(Some(proxy)),
+                    };
+                    proxy_guard = Some(assignment.guard);
+                }
                 let session = SelectedGrokSession::new(
                     selected_id,
                     selected_revision,
@@ -469,7 +500,7 @@ impl GrokAccountSessionSelector {
                         .email()
                         .map(|value| SecretValue::new(value.to_owned())),
                     binding,
-                    guard,
+                    (guard, proxy_guard),
                 )
                 .map_err(|source| {
                     GrokSessionSelectorError::InvalidSession(Some(

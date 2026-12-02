@@ -109,6 +109,10 @@ pub trait UpstreamAccountConnection: Send + Sync {
     fn credential_revision(&self) -> CredentialRevision;
     fn authentication_kind(&self) -> &str;
     fn outbound_proxy(&self) -> Option<&OutboundProxy>;
+    /// 本次执行显式直连时，宿主也必须跳过部署环境代理
+    fn force_direct(&self) -> bool {
+        false
+    }
     fn authorization(&self) -> Result<Vec<MiddlewareHeader>, ProviderError>;
 
     /// 复用 Provider 的价格来源；未知用量、模型或档位不构造零费用

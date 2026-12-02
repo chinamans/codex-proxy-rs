@@ -2338,3 +2338,557 @@ async fn legacy_thread_turn_alias_resumes_on_the_session_primary_without_rewriti
         Some(legacy)
     );
 }
+
+struct ExitProbe {
+    route: Mutex<gateway_core::provider_ports::SessionProxyRoute>,
+    identities: Mutex<Vec<Option<String>>>,
+    failure: Mutex<Option<gateway_core::provider_ports::SessionProxyError>>,
+    active: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl ExitProbe {
+    fn new(route: gateway_core::provider_ports::SessionProxyRoute) -> Self {
+        Self {
+            route: Mutex::new(route),
+            identities: Mutex::default(),
+            failure: Mutex::default(),
+            active: Arc::default(),
+        }
+    }
+}
+
+struct ExitGuard(Arc<std::sync::atomic::AtomicUsize>);
+
+impl Drop for ExitGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl gateway_core::provider_ports::ProviderLeaseGuard for ExitGuard {
+    fn release(
+        self: Box<Self>,
+    ) -> BoxFuture<'static, Result<(), gateway_core::provider_ports::ProviderStoreError>> {
+        drop(self);
+        Box::pin(async { Ok(()) })
+    }
+}
+
+impl gateway_core::provider_ports::SessionProxyPoolPort for ExitProbe {
+    fn acquire<'a>(
+        &'a self,
+        _: &'a gateway_core::account::ProviderAccount,
+        session: Option<&'a str>,
+        _: CancellationToken,
+    ) -> BoxFuture<
+        'a,
+        Result<
+            Option<gateway_core::provider_ports::SessionProxyAssignment>,
+            gateway_core::provider_ports::SessionProxyError,
+        >,
+    > {
+        Box::pin(async move {
+            if let Some(error) = *self.failure.lock().unwrap() {
+                return Err(error);
+            }
+            self.identities
+                .lock()
+                .unwrap()
+                .push(session.map(str::to_owned));
+            self.active.fetch_add(1, Ordering::SeqCst);
+            Ok(Some(gateway_core::provider_ports::SessionProxyAssignment {
+                route: self.route.lock().unwrap().clone(),
+                guard: Box::new(ExitGuard(self.active.clone())),
+            }))
+        })
+    }
+
+    fn retain<'a>(
+        &'a self,
+        account: &'a gateway_core::account::ProviderAccount,
+        session: &'a str,
+        expected: &'a gateway_core::provider_ports::SessionProxyPin,
+        cancellation: CancellationToken,
+    ) -> BoxFuture<
+        'a,
+        Result<
+            gateway_core::provider_ports::SessionProxyAssignment,
+            gateway_core::provider_ports::SessionProxyError,
+        >,
+    > {
+        Box::pin(async move {
+            use gateway_core::provider_ports::SessionProxyError;
+            if self.route.lock().unwrap().pin() != *expected {
+                return Err(SessionProxyError::Conflict);
+            }
+            self.acquire(account, Some(session), cancellation)
+                .await?
+                .ok_or(SessionProxyError::Conflict)
+        })
+    }
+}
+
+#[tokio::test]
+async fn session_exit_drives_http_and_ws_even_with_an_environment_and_account_proxy() {
+    use gateway_core::{account::OutboundProxy, provider_ports::SessionProxyRoute};
+    const CHILD: &str = "CPR_TEST_SESSION_POOL_EGRESS";
+    if std::env::var_os(CHILD).is_none() {
+        // 部署环境只在子进程中改写，避免污染其他并行网络测试
+        let dead = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}", dead.local_addr().unwrap());
+        let output = tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "provider::contract::session_binding::session_exit_drives_http_and_ws_even_with_an_environment_and_account_proxy"])
+            .env(CHILD, "1").env("ALL_PROXY", &address).env("HTTP_PROXY", &address).env("HTTPS_PROXY", &address)
+            .env("NO_PROXY", "").env("no_proxy", "").env_remove("REQUEST_METHOD").output();
+        // 误用部署代理时立即断开，避免网络超时掩盖错误
+        let reject = tokio::spawn(async move {
+            while let Ok((stream, _)) = dead.accept().await {
+                drop(stream);
+            }
+        });
+        let output = timeout(Duration::from_secs(40), output)
+            .await
+            .unwrap()
+            .unwrap();
+        reject.abort();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        return;
+    }
+    let origin = MockServer::start().await;
+    let selected = MockServer::start().await;
+    let fixed = MockServer::start().await;
+    for server in [&origin, &selected] {
+        Mock::given(method("POST"))
+            .and(path("/codex/responses"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_raw(CAPTURE_COMPLETED_SSE, "text/event-stream"),
+            )
+            .mount(server)
+            .await;
+    }
+    let store = Arc::new(MemoryAccountStore::default());
+    create_account(&store, "acct_provider_contract").await;
+    store.set_egress(
+        "acct_provider_contract",
+        Some(OutboundProxy::parse(&fixed.uri()).unwrap()),
+        None,
+    );
+    let pool = Arc::new(ExitProbe::new(SessionProxyRoute::Proxy {
+        id: "p1".into(),
+        proxy: OutboundProxy::parse(&selected.uri()).unwrap(),
+        location: None,
+    }));
+    let make = |url| {
+        Arc::new(
+            Arc::try_unwrap(provider_with_base_url(&store, url))
+                .unwrap()
+                .with_session_proxy_pool(Some(pool.clone())),
+        )
+    };
+    let provider = make(origin.uri());
+    let anonymous = || {
+        Operation::Generate(GenerateRequest::from_protocol_payload(
+            ProtocolPayload::json_object(
+                "openai",
+                json!({"model":"gpt-5.4","input":"hello","prompt_cache_key":"repeated-cache-key"})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            )
+            .unwrap()
+            .with_context(Map::from_iter([("use_websocket".into(), json!(false))])),
+        ))
+    };
+    for (index, operation) in [
+        turn_request("first-session", "one"),
+        turn_request("first-session", "two"),
+        anonymous(),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if index == 2 {
+            *pool.route.lock().unwrap() = SessionProxyRoute::Direct;
+        }
+        let mut stream = provider
+            .clone()
+            .execute(
+                planned_request("openai", operation),
+                context(&format!("req_pool_{index}"), CancellationToken::new()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(pool.active.load(Ordering::SeqCst), 1);
+        while let Some(event) = stream.next().await {
+            event.unwrap();
+        }
+        drop(stream);
+        assert_eq!(pool.active.load(Ordering::SeqCst), 0);
+    }
+    assert_eq!(selected.received_requests().await.unwrap().len(), 2);
+    assert_eq!(origin.received_requests().await.unwrap().len(), 1);
+    assert!(fixed.received_requests().await.unwrap().is_empty());
+    {
+        let ids = pool.identities.lock().unwrap();
+        assert_eq!(ids[0], ids[1]);
+        assert_eq!(ids[0].as_ref().unwrap().len(), 64);
+        assert_eq!(ids[2], None);
+    }
+    let tunnel = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    *pool.route.lock().unwrap() = SessionProxyRoute::Proxy {
+        id: "ws-proxy".into(),
+        proxy: OutboundProxy::parse(&format!("http://{}", tunnel.local_addr().unwrap())).unwrap(),
+        location: None,
+    };
+    let tunneled = tokio::spawn(async move {
+        let (mut socket, _) = tunnel.accept().await.unwrap();
+        let connect = crate::transport::read_http_request_with_body(&mut socket).await;
+        assert!(connect.starts_with(b"CONNECT upstream.invalid:80 HTTP/1.1"));
+        socket
+            .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            .await
+            .unwrap();
+        let mut ws = accept_codex_test_websocket(socket).await;
+        assert!(ws.next().await.unwrap().unwrap().is_text());
+        ws.send(Message::Text(
+            crate::transport::completed_websocket_response("resp_pool_tunnel", 1, 1).into(),
+        ))
+        .await
+        .unwrap();
+    });
+    let raw = ProtocolPayload::json_object(
+        "openai",
+        json!({"model":"gpt-5.4","input":"pooled WS","session_id":"ws-other"})
+            .as_object()
+            .unwrap()
+            .clone(),
+    )
+    .unwrap()
+    .with_context(Map::from_iter([("use_websocket".into(), json!(true))]));
+    let mut stream = make("http://upstream.invalid".to_owned())
+        .execute(
+            planned_request(
+                "openai",
+                Operation::Generate(GenerateRequest::from_protocol_payload(raw)),
+            ),
+            context("req_pool_tunnel", CancellationToken::new()),
+        )
+        .await
+        .unwrap();
+    while let Some(event) = stream.next().await {
+        event.unwrap();
+    }
+    drop(stream);
+    tunneled.await.unwrap();
+    *pool.route.lock().unwrap() = SessionProxyRoute::Direct;
+    let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let websocket = make(format!("http://{}", socket.local_addr().unwrap()));
+    let target = tokio::spawn(async move {
+        let mut ws = accept_codex_test_websocket(socket.accept().await.unwrap().0).await;
+        assert!(ws.next().await.unwrap().unwrap().is_text());
+        ws.send(Message::Text(
+            crate::transport::completed_websocket_response("resp_local_exit", 1, 1).into(),
+        ))
+        .await
+        .unwrap();
+    });
+    let mut body = json!({"model":"gpt-5.4","input":[],"session_id":"first-session","store":false})
+        .as_object()
+        .unwrap()
+        .clone();
+    let payload = |body| {
+        ProtocolPayload::json_object("openai", body)
+            .unwrap()
+            .with_context(Map::from_iter([(
+                "downstream_websocket_connection_id".into(),
+                json!("session-pool-socket"),
+            )]))
+    };
+    let mut stream = websocket
+        .clone()
+        .execute(
+            planned_request(
+                "openai",
+                Operation::Generate(
+                    GenerateRequest::from_protocol_payload(payload(body.clone()))
+                        .with_provider_session_state(
+                            ProviderSessionState::new(
+                                "openai",
+                                Map::from_iter([
+                                    ("account_id".to_owned(), json!("acct_provider_contract")),
+                                    (
+                                        "conversation_id".to_owned(),
+                                        json!("pool-connection-conversation"),
+                                    ),
+                                    ("continuation_scope".to_owned(), json!("persisted")),
+                                ]),
+                            )
+                            .unwrap(),
+                        ),
+                ),
+            ),
+            context("req_pool_ws", CancellationToken::new()),
+        )
+        .await
+        .unwrap();
+    let mut state = None;
+    while let Some(event) = stream.next().await {
+        if let Some(update) = event.unwrap().session_update() {
+            state = Some(update.clone());
+        }
+    }
+    drop(stream);
+    target.await.unwrap();
+    let state = state.unwrap();
+    assert_eq!(state.payload()["continuation_scope"], "connection_local");
+    *pool.route.lock().unwrap() = SessionProxyRoute::Proxy {
+        id: "p1".into(),
+        proxy: OutboundProxy::parse(&selected.uri()).unwrap(),
+        location: None,
+    };
+    let claims_before = pool.identities.lock().unwrap().len();
+    body.insert("previous_response_id".into(), json!("resp_local_exit"));
+    let next =
+        GenerateRequest::from_protocol_payload(payload(body)).with_provider_session_state(state);
+    let err = websocket
+        .execute(
+            planned_request("openai", Operation::Generate(next)),
+            pinned_continuation_context(
+                "req_pool_ws_next",
+                "acct_provider_contract",
+                "resp_local_exit",
+                "resp_local_exit",
+                1,
+                ContinuationAttempt::Native,
+            ),
+        )
+        .await
+        .err()
+        .expect("mismatched exit must be rejected before sending");
+    assert_eq!(
+        err.continuation_recovery_disposition(),
+        Some(ContinuationRecoveryDisposition::ClientReplayRequired)
+    );
+    assert_eq!(err.send_state(), UpstreamSendState::NotSent);
+    assert_eq!(pool.active.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        pool.identities.lock().unwrap().len(),
+        claims_before,
+        "rejected continuation must not claim the new exit"
+    );
+    use gateway_core::provider_ports::SessionProxyError;
+    for (failure, code) in [
+        (SessionProxyError::Full, "session_proxy_full"),
+        (SessionProxyError::Conflict, "session_proxy_conflict"),
+        (SessionProxyError::Unavailable, "session_proxy_unavailable"),
+    ] {
+        *pool.failure.lock().unwrap() = Some(failure);
+        let error = provider
+            .clone()
+            .execute(
+                planned_request("openai", anonymous()),
+                context("req_pool_admission", CancellationToken::new()),
+            )
+            .await
+            .err()
+            .expect("admission failure");
+        let detail = error
+            .client_visible_upstream_error()
+            .expect("safe client error");
+        assert_eq!(detail.code(), Some(code));
+        assert_eq!(detail.message(), failure.to_string());
+        assert!(error.retry_is_prohibited());
+        assert_eq!(error.send_state(), UpstreamSendState::NotSent);
+    }
+    assert_eq!(selected.received_requests().await.unwrap().len(), 2);
+    assert_eq!(origin.received_requests().await.unwrap().len(), 1);
+    assert!(fixed.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn session_proxy_persisted_native_continuation_recovers_root_only_from_verified_pin() {
+    use gateway_core::provider_ports::SessionProxyRoute;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/codex/responses"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(CAPTURE_COMPLETED_SSE, "text/event-stream"),
+        )
+        .mount(&server)
+        .await;
+    let store = Arc::new(MemoryAccountStore::default());
+    create_account(&store, "acct_provider_contract").await;
+    let pool = Arc::new(ExitProbe::new(SessionProxyRoute::Direct));
+    let provider = Arc::new(
+        Arc::try_unwrap(provider_with_base_url(&store, server.uri()))
+            .unwrap()
+            .with_session_proxy_pool(Some(pool.clone())),
+    );
+    let operation = |state: Option<ProviderSessionState>, previous: Option<&str>| {
+        let mut body = Map::from_iter([
+            ("model".into(), json!("gpt-5.4")),
+            ("input".into(), json!("hello")),
+            ("store".into(), json!(true)),
+        ]);
+        if let Some(id) = previous {
+            body.insert("previous_response_id".into(), json!(id));
+        } else {
+            body.insert("session_id".into(), json!("persisted-session"));
+        }
+        let mut g = GenerateRequest::from_protocol_payload(
+            ProtocolPayload::json_object("openai", body)
+                .unwrap()
+                .with_context(Map::from_iter([("use_websocket".into(), json!(false))])),
+        );
+        if let Some(state) = state {
+            g = g.with_provider_session_state(state)
+        }
+        Operation::Generate(g)
+    };
+    let mut first = provider
+        .clone()
+        .execute(
+            planned_request("openai", operation(None, None)),
+            context("req_proxy_stored", CancellationToken::new()),
+        )
+        .await
+        .unwrap();
+    let mut state = None;
+    while let Some(event) = first.next().await {
+        if let Some(s) = event.unwrap().session_update() {
+            state = Some(s.clone())
+        }
+    }
+    drop(first);
+    let state = state.expect("stored response state");
+    assert_eq!(state.payload()["continuation_scope"], "persisted");
+    let id = "external-previous-response";
+    for ctx in [
+        pinned_continuation_context(
+            "req_proxy_native",
+            "acct_provider_contract",
+            id,
+            id,
+            1,
+            ContinuationAttempt::Native,
+        ),
+        external_continuation_context("req_proxy_external"),
+    ] {
+        let mut stream = provider
+            .clone()
+            .execute(
+                planned_request("openai", operation(Some(state.clone()), Some(id))),
+                ctx,
+            )
+            .await
+            .unwrap();
+        while let Some(event) = stream.next().await {
+            event.unwrap();
+        }
+    }
+    let ids = pool.identities.lock().unwrap();
+    assert!(ids[0].is_some());
+    assert_eq!(ids[0], ids[1]);
+    assert_eq!(ids[2], None);
+}
+
+#[tokio::test]
+async fn session_proxy_live_without_root_keeps_its_own_exit_for_callbacks() {
+    use gateway_core::{
+        account::OutboundProxy,
+        live::{LiveHangupRequest, LiveSidebandRequest, LiveSidebandStyle},
+        provider_ports::SessionProxyRoute,
+    };
+    let store = Arc::new(MemoryAccountStore::default());
+    create_account(&store, "acct_provider_contract").await;
+    let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let route = SessionProxyRoute::Proxy {
+        id: "voice".into(),
+        proxy: OutboundProxy::parse(&format!("http://{}", proxy.local_addr().unwrap())).unwrap(),
+        location: None,
+    };
+    let pool = Arc::new(ExitProbe::new(route));
+    let provider = crate::admin::initialized_test_bundle_with_pool(
+        store,
+        "http://127.0.0.1:4381".into(),
+        Some(pool.clone()),
+    )
+    .await
+    .core_provider();
+    let listener = tokio::spawn(async move {
+        for i in 0..4 {
+            let (mut stream, _) = timeout(Duration::from_secs(5), proxy.accept())
+                .await
+                .expect("pinned callback must reach the proxy")
+                .unwrap();
+            let request = crate::transport::read_http_request_with_body(&mut stream).await;
+            if i == 0 || i == 3 {
+                assert!(request.starts_with(b"POST http://127.0.0.1:4381/codex/realtime/calls"));
+                stream.write_all(format!("HTTP/1.1 201 Created\r\nLocation: /v1/live/call_private_{i}\r\nContent-Type: application/sdp\r\nContent-Length: 5\r\nConnection: close\r\n\r\nv=0\r\n").as_bytes()).await.unwrap();
+            } else {
+                assert!(request.starts_with(b"CONNECT api.openai.com:443 "));
+                stream.write_all(b"HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+            }
+        }
+    });
+    let create = || async {
+        let mut stream = provider
+            .clone()
+            .execute(
+                crate::provider::live::live_request_with_headers(Vec::new()),
+                context("req_private_voice", CancellationToken::new()),
+            )
+            .await
+            .unwrap();
+        while let Some(event) = stream.next().await {
+            event.unwrap();
+        }
+    };
+    create().await;
+    let gateway = provider.live_gateway().unwrap();
+    let key = ClientApiKeyId::new("key_openai_contract").unwrap();
+    let scope = contract_account_scope();
+    let error = gateway
+        .open_sideband(LiveSidebandRequest {
+            call_id: "call_private_0",
+            client_api_key_id: &key,
+            account_scope: &scope,
+            style: LiveSidebandStyle::Live,
+            protocol_headers: Vec::new(),
+            subprotocols: Vec::new(),
+        })
+        .await
+        .unwrap_err();
+    assert_ne!(
+        error.message(),
+        "The connection for this voice call is unavailable."
+    );
+    let error = gateway
+        .hangup(LiveHangupRequest {
+            call_id: "call_private_0",
+            client_api_key_id: &key,
+            content_type: None,
+            body: Bytes::new(),
+            protocol_headers: Vec::new(),
+        })
+        .await
+        .unwrap_err();
+    assert_ne!(
+        error.message(),
+        "The connection for this voice call is unavailable."
+    );
+    create().await;
+    listener.await.unwrap();
+    let ids = pool.identities.lock().unwrap();
+    assert_eq!(ids.len(), 4);
+    assert!(ids[0].is_some());
+    assert_eq!(ids[0], ids[1]);
+    assert_eq!(ids[0], ids[2]);
+    assert_ne!(ids[0], ids[3]);
+}

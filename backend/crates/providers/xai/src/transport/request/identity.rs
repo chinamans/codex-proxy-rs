@@ -44,8 +44,7 @@ const ACCOUNT_BOUND_FIELDS: &[&str] = &[
     "x-grok-conv-id",
     "x-grok-session-id",
 ];
-const SESSION_FIELDS: &[&str] = &[
-    "prompt_cache_key",
+const EXPLICIT_SESSION_FIELDS: &[&str] = &[
     "session_id",
     "sessionId",
     "conversation_id",
@@ -134,6 +133,33 @@ pub(super) fn explicit_session_seed(
         })
 }
 
+/// 出口只认有来源的根会话 ID。Grok 缓存另有 prompt_cache_key 与首句回退，不能用于占位。
+pub(crate) fn explicit_proxy_session_seed(request: &GenerateRequest) -> Option<String> {
+    let payload = request.protocol_payload();
+    let body = payload.body();
+    let root = gateway_protocol::openai::codex_account_session_id(body, payload.context());
+    root.as_deref()
+        .and_then(valid_session_seed)
+        .or_else(|| {
+            [
+                Some(body),
+                body.get("metadata").and_then(Value::as_object),
+                Some(payload.context()),
+            ]
+            .into_iter()
+            .flatten()
+            .find_map(|fields| {
+                EXPLICIT_SESSION_FIELDS.iter().find_map(|field| {
+                    fields
+                        .get(*field)
+                        .and_then(Value::as_str)
+                        .and_then(valid_session_seed)
+                })
+            })
+        })
+        .map(ToOwned::to_owned)
+}
+
 fn first_session_value(body: &Map<String, Value>) -> Option<String> {
     let prompt_cache_key = body
         .get("prompt_cache_key")
@@ -156,7 +182,7 @@ fn first_session_value(body: &Map<String, Value>) -> Option<String> {
                 })
         })
         .or_else(|| {
-            SESSION_FIELDS[1..]
+            EXPLICIT_SESSION_FIELDS
                 .iter()
                 .find_map(|field| body.get(*field).and_then(Value::as_str))
                 .and_then(valid_session_seed)

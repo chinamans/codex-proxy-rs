@@ -30,7 +30,7 @@ pub(crate) struct CodexLiveSideband {
 pub(crate) async fn connect_live_sideband(
     endpoint: String,
     mut business_headers: Vec<(String, String)>,
-    outbound_proxy: Option<gateway_core::account::OutboundProxy>,
+    egress_route: gateway_egress::OwnedRoute,
 ) -> Result<CodexLiveSideband, CodexWebSocketExchangeError> {
     use tungstenite::client::IntoClientRequest;
 
@@ -52,7 +52,7 @@ pub(crate) async fn connect_live_sideband(
         endpoint,
         headers: business_headers,
         permessage_deflate: true,
-        outbound_proxy,
+        egress_route,
         connection_budget: None,
     };
     let (stream, response) = connect_sideband_websocket(&connection).await?;
@@ -68,12 +68,22 @@ pub(crate) async fn connect_live_sideband(
 }
 
 /// 把上游原始 WebSocket 流拆装为 Core 抽象中继。
-pub(crate) fn into_live_relay(stream: RawWsStream, subprotocol: Option<String>) -> LiveRelay {
+pub(crate) fn into_live_relay(
+    stream: RawWsStream,
+    subprotocol: Option<String>,
+    cancellation: gateway_core::lifecycle::CancellationToken,
+) -> LiveRelay {
     let (sink, receiver) = stream.split();
     LiveRelay::new(
         subprotocol,
-        Box::new(TungsteniteLiveStream { inner: receiver }),
-        Box::new(TungsteniteLiveSink { inner: sink }),
+        Box::new(TungsteniteLiveStream {
+            inner: receiver,
+            cancellation: cancellation.clone(),
+        }),
+        Box::new(TungsteniteLiveSink {
+            inner: sink,
+            cancellation,
+        }),
     )
 }
 
@@ -115,13 +125,19 @@ fn message_from_frame(frame: LiveFrame) -> Message {
 
 struct TungsteniteLiveStream {
     inner: futures::stream::SplitStream<RawWsStream>,
+    cancellation: gateway_core::lifecycle::CancellationToken,
 }
 
 impl LiveRelayStream for TungsteniteLiveStream {
     fn next_frame(&mut self) -> futures::future::BoxFuture<'_, Option<LiveFrame>> {
         Box::pin(async move {
             loop {
-                match self.inner.next().await {
+                let message = tokio::select! {
+                    biased;
+                    _ = self.cancellation.cancelled() => return None,
+                    message = self.inner.next() => message,
+                };
+                match message {
                     Some(Ok(message)) => {
                         if let Some(frame) = frame_from_message(message) {
                             return Some(frame);
@@ -137,6 +153,7 @@ impl LiveRelayStream for TungsteniteLiveStream {
 
 struct TungsteniteLiveSink {
     inner: futures::stream::SplitSink<RawWsStream, Message>,
+    cancellation: gateway_core::lifecycle::CancellationToken,
 }
 
 impl LiveRelaySink for TungsteniteLiveSink {
@@ -145,10 +162,11 @@ impl LiveRelaySink for TungsteniteLiveSink {
         frame: LiveFrame,
     ) -> futures::future::BoxFuture<'_, Result<(), LiveGatewayError>> {
         Box::pin(async move {
-            self.inner
-                .send(message_from_frame(frame))
-                .await
-                .map_err(|error| live_error(LiveGatewayErrorKind::UpstreamUnavailable, error))
+            tokio::select! {
+                biased;
+                _ = self.cancellation.cancelled() => Err(LiveGatewayError::new(LiveGatewayErrorKind::UpstreamUnavailable, "The connection for this voice call is unavailable.")),
+                result = self.inner.send(message_from_frame(frame)) => result.map_err(|error| live_error(LiveGatewayErrorKind::UpstreamUnavailable, error)),
+            }
         })
     }
 

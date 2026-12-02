@@ -57,18 +57,18 @@ pub fn build_account_http_client(
     account_id: &str,
     proxy: Option<&gateway_core::account::OutboundProxy>,
 ) -> Result<Client, CustomCaError> {
-    build_account_http_client_with_timeout(account_id, proxy, UPSTREAM_CONNECT_TIMEOUT)
+    build_account_http_client_with_timeout(account_id, proxy.into(), UPSTREAM_CONNECT_TIMEOUT)
 }
 
-pub(super) fn build_account_http_client_with_timeout(
+fn build_account_http_client_with_timeout(
     account_id: &str,
-    proxy: Option<&gateway_core::account::OutboundProxy>,
+    route: gateway_egress::Route<'_>,
     timeout: Duration,
 ) -> Result<Client, CustomCaError> {
     super::tls::ensure_rustls_provider();
     let cache_key = (
         custom_ca_env_cache_key(),
-        egress_key(account_id, proxy),
+        egress_key(account_id, route),
         timeout,
     );
     static CLIENTS: OnceLock<ReqwestClientCache> = OnceLock::new();
@@ -82,7 +82,7 @@ pub(super) fn build_account_http_client_with_timeout(
     }
 
     // 连接池与 TCP、HTTP/2 保活沿用官方 Core 的 reqwest 默认值
-    let builder = gateway_egress::http_client(proxy)
+    let builder = gateway_egress::http_client_on(route)
         .map_err(|_| CustomCaError::ProxyConfiguration)?
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(timeout)
@@ -97,15 +97,18 @@ pub(super) fn build_account_http_client_with_timeout(
     Ok(clients.entry(cache_key).or_insert(client).clone())
 }
 
-fn egress_key(account_id: &str, proxy: Option<&gateway_core::account::OutboundProxy>) -> String {
+fn egress_key(account_id: &str, route: gateway_egress::Route<'_>) -> String {
     use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();
     hash.update(account_id.as_bytes());
     hash.update([0]);
     hash.update(
-        proxy
-            .map_or("deployment", |proxy| proxy.expose_url())
-            .as_bytes(),
+        match route {
+            gateway_egress::Route::Deployment => "deployment",
+            gateway_egress::Route::Direct => "direct",
+            gateway_egress::Route::Proxy(proxy) => proxy.expose_url(),
+        }
+        .as_bytes(),
     );
     hex::encode(hash.finalize())
 }
@@ -706,7 +709,7 @@ pub struct CodexBackendClient {
     pub(super) websocket_pool: Option<Arc<CodexWebSocketPool>>,
     pub(super) websocket_origin_breaker: WebSocketOriginBreaker,
     pub(super) websocket_origin_key: String,
-    pub(super) outbound_proxy: Option<gateway_core::account::OutboundProxy>,
+    pub(super) egress_route: gateway_egress::OwnedRoute,
     pub(super) egress_key: String,
     pub(super) middleware_headers: Vec<MiddlewareHeader>,
     pub(super) outbound_middleware: Option<gateway_core::engine::middleware::outbound::Pipeline>,
@@ -745,7 +748,7 @@ impl CodexBackendClient {
             default_client: client.clone(),
             client,
             websocket_origin_key: websocket_origin_key(&base_url),
-            outbound_proxy: None,
+            egress_route: gateway_egress::OwnedRoute::Deployment,
             egress_key: String::new(),
             middleware_headers: Vec::new(),
             outbound_middleware: None,
@@ -848,7 +851,7 @@ impl CodexBackendClient {
         }
         Ok(build_account_http_client_with_timeout(
             &self.egress_key,
-            self.outbound_proxy.as_ref(),
+            self.egress_route.as_route(),
             timeout,
         )?)
     }
@@ -900,14 +903,30 @@ impl CodexBackendClient {
         client
     }
 
+    pub(crate) fn route(&self) -> gateway_egress::Route<'_> {
+        self.egress_route.as_route()
+    }
+
+    pub(crate) fn egress_key(&self) -> &str {
+        &self.egress_key
+    }
+
     pub fn for_account(
         &self,
         account: &gateway_core::account::ProviderAccount,
     ) -> Result<Self, CodexClientError> {
+        self.for_account_on(account, account.outbound_proxy().into())
+    }
+
+    pub(crate) fn for_account_on(
+        &self,
+        account: &gateway_core::account::ProviderAccount,
+        route: gateway_egress::Route<'_>,
+    ) -> Result<Self, CodexClientError> {
         let mut client = self.clone();
         client.credential_revision = Some(account.revision().get());
-        client.outbound_proxy = account.outbound_proxy().cloned();
-        client.egress_key = egress_key(account.id().as_str(), account.outbound_proxy());
+        client.egress_route = route.into_owned();
+        client.egress_key = egress_key(account.id().as_str(), route);
         if account.authentication_kind() == crate::CODEX_AUTHENTICATION_KIND_API_KEY {
             client
                 .egress_key
@@ -922,10 +941,13 @@ impl CodexBackendClient {
             websocket_origin_key(&self.base_url),
             client.egress_key
         );
-        client.client = if account.outbound_proxy().is_some() {
-            build_account_http_client(account.id().as_str(), account.outbound_proxy())?
-        } else {
-            self.default_client.clone()
+        client.client = match route {
+            gateway_egress::Route::Deployment => self.default_client.clone(),
+            _ => build_account_http_client_with_timeout(
+                account.id().as_str(),
+                route,
+                UPSTREAM_CONNECT_TIMEOUT,
+            )?,
         };
         Ok(client)
     }

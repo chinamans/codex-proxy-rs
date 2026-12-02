@@ -50,7 +50,7 @@ pub use network::{
     ReqwestGrokModelCatalogTransport, ReqwestOAuthTransport,
 };
 pub use profile::{XaiWireProfile, XaiWireProfileState};
-pub(crate) use request::GrokReplayItem;
+pub(crate) use request::{GrokReplayItem, explicit_proxy_session_seed};
 pub use request::{GrokRequestEncodeError, GrokResponsesRequest};
 pub use session::{
     GrokCredentialFailure, GrokCredentialFeedbackFuture, GrokSessionAffinityKey,

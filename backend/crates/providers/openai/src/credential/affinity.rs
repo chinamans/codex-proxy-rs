@@ -139,13 +139,20 @@ pub(crate) fn derive_codex_session_affinity(
     client_api_key_id: &ClientApiKeyId,
 ) -> Option<CodexSessionAffinity> {
     let session_id = non_empty(request.client_account_session_id.as_deref())?;
+    codex_root_session(session_id, client_api_key_id)
+        .map(|affinity| affinity.with_follow_only(request.client_account_follow_only))
+}
+
+pub(crate) fn codex_root_session(
+    session_id: &str,
+    client_api_key_id: &ClientApiKeyId,
+) -> Option<CodexSessionAffinity> {
     session_affinity(
         "root-session",
         session_id,
         Some(session_id),
         client_api_key_id,
     )
-    .map(|affinity| affinity.with_follow_only(request.client_account_follow_only))
 }
 
 /// Messages 的会话只参与账号绑定，不解释为 OpenAI 轮次或原生续接身份
@@ -157,7 +164,21 @@ pub(crate) fn derive_messages_session_affinity(
     if payload.protocol() != gateway_protocol::anthropic::ANTHROPIC_PROTOCOL {
         return None;
     }
-    let passthrough = crate::transport::request::decode_passthrough_headers(payload.context());
+    messages_wire_affinity(
+        payload.body(),
+        payload.context(),
+        headers,
+        client_api_key_id,
+    )
+}
+
+pub(crate) fn messages_wire_affinity(
+    body: &Map<String, Value>,
+    context: &Map<String, Value>,
+    headers: &[gateway_core::engine::middleware::MiddlewareHeader],
+    client_api_key_id: &ClientApiKeyId,
+) -> Option<CodexSessionAffinity> {
+    let passthrough = crate::transport::request::decode_passthrough_headers(context);
     let header = headers
         .iter()
         .find(|header| {
@@ -171,7 +192,7 @@ pub(crate) fn derive_messages_session_affinity(
                 .get("x-claude-code-session-id")
                 .and_then(|value| value.to_str().ok())
         });
-    let session = gateway_protocol::anthropic::claude_session_id(payload.body(), header)?;
+    let session = gateway_protocol::anthropic::claude_session_id(body, header)?;
     session_affinity(
         "claude-session",
         &session,

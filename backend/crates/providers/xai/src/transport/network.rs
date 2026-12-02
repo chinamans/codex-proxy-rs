@@ -177,6 +177,10 @@ pub trait GrokEndpointPolicy: fmt::Debug + Send + Sync {
         timeout: Option<Duration>,
         proxy: Option<&OutboundProxy>,
     ) -> Result<Client, GrokReqwestTransportBuildError>;
+    /// 未实现显式直连的自定义网络策略不可降级到环境代理
+    fn build_direct_inference_client(&self) -> Result<Client, GrokReqwestTransportBuildError> {
+        Err(GrokReqwestTransportBuildError::ClientInitialization)
+    }
     fn validate_oauth(&self, url: &Url) -> bool;
     fn validate_inference(&self, url: &Url) -> bool;
     fn validate_model_catalog(&self, url: &Url) -> bool;
@@ -194,7 +198,12 @@ impl GrokEndpointPolicy for OfficialGrokEndpointPolicy {
         timeout: Option<Duration>,
         proxy: Option<&OutboundProxy>,
     ) -> Result<Client, GrokReqwestTransportBuildError> {
-        build_official_client(GrokDnsResolutionPolicy::official_oauth(), timeout, proxy)
+        build_official_client(
+            GrokDnsResolutionPolicy::official_oauth(),
+            timeout,
+            proxy,
+            false,
+        )
     }
 
     fn build_inference_client(
@@ -206,6 +215,16 @@ impl GrokEndpointPolicy for OfficialGrokEndpointPolicy {
             GrokDnsResolutionPolicy::official_inference(),
             timeout,
             proxy,
+            false,
+        )
+    }
+
+    fn build_direct_inference_client(&self) -> Result<Client, GrokReqwestTransportBuildError> {
+        build_official_client(
+            GrokDnsResolutionPolicy::official_inference(),
+            None,
+            None,
+            true,
         )
     }
 
@@ -363,6 +382,9 @@ impl ReqwestGrokInferenceTransport {
         };
         let client = entry
             .get_or_try_init(|| async {
+                if binding.force_direct() {
+                    return self.endpoint_policy.build_direct_inference_client();
+                }
                 if binding.outbound_proxy().is_none()
                     && let Some(client) = self
                         .unbound_client
@@ -693,11 +715,16 @@ fn build_official_client(
     dns_policy: GrokDnsResolutionPolicy,
     timeout: Option<Duration>,
     proxy: Option<&OutboundProxy>,
+    force_direct: bool,
 ) -> Result<Client, GrokReqwestTransportBuildError> {
     let target = Url::parse(&format!("https://{}", dns_policy.allowed_host))
         .map_err(|_| GrokReqwestTransportBuildError::ClientInitialization)?;
-    let proxy = gateway_egress::for_destination(proxy, &target)
-        .map_err(|_| GrokReqwestTransportBuildError::ClientInitialization)?;
+    let proxy = if force_direct {
+        None
+    } else {
+        gateway_egress::for_destination(proxy, &target)
+            .map_err(|_| GrokReqwestTransportBuildError::ClientInitialization)?
+    };
     let mut builder = Client::builder()
         // 工作区可能同时启用 native-tls；与官方 Grok CLI 一样显式固定 rustls，避免握手画像漂移
         .use_rustls_tls()

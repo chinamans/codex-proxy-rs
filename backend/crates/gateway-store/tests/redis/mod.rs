@@ -14,4 +14,5 @@ mod native_continuation;
 mod oauth_pending;
 mod provider_session_affinity;
 mod provider_session_exclusion;
+mod session_proxy_pool;
 mod worker_lease;

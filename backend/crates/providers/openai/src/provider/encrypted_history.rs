@@ -121,6 +121,7 @@ impl Attempt {
         request: &CodexResponsesRequest,
         account: &ProviderAccount,
         installation_id: &str,
+        egress_key: &str,
         session: Option<&ProviderSessionAffinityKey>,
         cache: Arc<Cache>,
     ) -> Option<Self> {
@@ -153,10 +154,7 @@ impl Attempt {
                     .get("model")
                     .and_then(Value::as_str)
                     .unwrap_or_default(),
-                account
-                    .outbound_proxy()
-                    .map(|proxy| proxy.expose_url())
-                    .unwrap_or_default(),
+                egress_key,
             ] {
                 hash.update((part.len() as u64).to_le_bytes());
                 hash.update(part.as_bytes());

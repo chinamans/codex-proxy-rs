@@ -1862,6 +1862,7 @@ impl CodexCredentialSelector {
                             } else {
                                 None
                             },
+                            session_proxy: None,
                             installation_id: runtime.installation_id,
                             transport: runtime.transport,
                             account,
@@ -2535,6 +2536,7 @@ impl fmt::Debug for CodexCredentialSelector {
 
 pub struct CodexCredentialLease {
     pub(crate) preconnect_candidate: Option<ProviderAccount>,
+    pub(crate) session_proxy: Option<gateway_core::provider_ports::SessionProxyAssignment>,
     transport: super::ResponsesTransport,
     account: ProviderAccount,
     authentication: CodexRuntimeAuthentication,
@@ -2549,7 +2551,36 @@ pub struct CodexCredentialLease {
     _guard: Box<dyn ProviderLeaseGuard>,
 }
 
+pub(crate) fn session_proxy_egress<'a>(
+    account: &'a ProviderAccount,
+    assignment: Option<&'a gateway_core::provider_ports::SessionProxyAssignment>,
+) -> gateway_egress::Route<'a> {
+    use gateway_core::provider_ports::SessionProxyRoute;
+    match assignment.map(|assignment| &assignment.route) {
+        None => account.outbound_proxy().into(),
+        Some(SessionProxyRoute::Direct) => gateway_egress::Route::Direct,
+        Some(SessionProxyRoute::Proxy { proxy, .. }) => gateway_egress::Route::Proxy(proxy),
+    }
+}
+
 impl CodexCredentialLease {
+    pub(crate) fn egress_route(&self) -> gateway_egress::Route<'_> {
+        session_proxy_egress(&self.account, self.session_proxy.as_ref())
+    }
+
+    pub(crate) fn egress_location(&self) -> Option<&gateway_core::account::RequestLocation> {
+        use gateway_core::provider_ports::SessionProxyRoute;
+        match self
+            .session_proxy
+            .as_ref()
+            .map(|assignment| &assignment.route)
+        {
+            None => self.account.request_location(),
+            Some(SessionProxyRoute::Direct) => None,
+            Some(SessionProxyRoute::Proxy { location, .. }) => location.as_ref(),
+        }
+    }
+
     pub(crate) const fn transport(&self) -> super::ResponsesTransport {
         self.transport
     }

@@ -20,7 +20,7 @@ use crate::SecretValue;
 
 /// 注入的推理 transport 可识别的不透明假名化 egress/session 键
 #[derive(Clone, PartialEq, Eq, Hash)]
-pub struct GrokSessionBinding(String, Option<gateway_core::account::OutboundProxy>);
+pub struct GrokSessionBinding(String, Option<gateway_core::account::OutboundProxy>, bool);
 
 impl GrokSessionBinding {
     /// 创建有界的非敏感绑定引用
@@ -37,7 +37,7 @@ impl GrokSessionBinding {
         {
             return Err(GrokSessionDataError::InvalidBinding);
         }
-        Ok(Self(value, None))
+        Ok(Self(value, None, false))
     }
 
     /// 返回假名化的 transport 查找键
@@ -51,8 +51,19 @@ impl GrokSessionBinding {
         mut self,
         proxy: Option<gateway_core::account::OutboundProxy>,
     ) -> Self {
+        self.2 = false;
         self.1 = proxy;
         self
+    }
+
+    pub(crate) fn with_direct_exit(mut self) -> Self {
+        self.1 = None;
+        self.2 = true;
+        self
+    }
+
+    pub(crate) const fn force_direct(&self) -> bool {
+        self.2
     }
 
     pub(crate) fn outbound_proxy(&self) -> Option<&gateway_core::account::OutboundProxy> {
@@ -249,6 +260,7 @@ impl fmt::Debug for SelectedGrokSession {
 pub struct GrokSessionSelection {
     pub(crate) upstream_context: Option<gateway_core::engine::AttemptContext>,
     pub(crate) adapter_required: bool,
+    pub(crate) proxy_session: Option<String>,
     pub(crate) lease_metadata: Option<Arc<gateway_core::provider_ports::ProviderLeaseMetadata>>,
     upstream_model: UpstreamModelId,
     excluded_accounts: BTreeSet<ProviderAccountId>,
@@ -301,6 +313,7 @@ impl GrokSessionSelection {
             lease_metadata: None,
             upstream_context: None,
             adapter_required: false,
+            proxy_session: None,
             upstream_model,
             excluded_accounts,
             required_account,
@@ -500,6 +513,8 @@ pub trait GrokSessionSelector: Send + Sync {
 /// 不含密钥的选择器失败
 #[derive(Debug, thiserror::Error)]
 pub enum GrokSessionSelectorError {
+    #[error(transparent)]
+    SessionProxy(#[from] gateway_core::provider_ports::SessionProxyError),
     #[error(transparent)]
     QueueRejected(#[from] gateway_core::concurrency::QueueRejection),
     /// 没有会话同时满足模型、状态与排除约束

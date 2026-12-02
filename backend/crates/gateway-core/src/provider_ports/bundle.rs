@@ -16,6 +16,7 @@ pub struct ProviderStorePorts {
     handoffs: Option<Arc<dyn crate::provider_ports::AccountHandoffStore>>,
     accounts: Arc<dyn ProviderAccountStore>,
     leases: Arc<dyn ProviderLeasePort>,
+    session_proxy_pool: Option<Arc<dyn super::SessionProxyPoolPort>>,
     session_affinity: Arc<dyn ProviderSessionAffinityPort>,
     session_exclusions: Arc<dyn ProviderSessionExclusionPort>,
     account_feedback: Arc<AccountFeedbackStats>,
@@ -49,6 +50,7 @@ impl ProviderStorePorts {
             dispatch: Arc::new(super::UnavailableDispatchStore),
             traffic_runtime: Arc::default(),
             handoffs: None,
+            session_proxy_pool: None,
             accounts,
             leases,
             session_affinity,
@@ -108,6 +110,17 @@ impl ProviderStorePorts {
     #[must_use]
     pub fn leases(&self) -> Arc<dyn ProviderLeasePort> {
         Arc::clone(&self.leases)
+    }
+
+    #[must_use]
+    pub fn with_session_proxy_pool(mut self, pool: Arc<dyn super::SessionProxyPoolPort>) -> Self {
+        self.session_proxy_pool = Some(pool);
+        self
+    }
+
+    #[must_use]
+    pub fn session_proxy_pool(&self) -> Option<Arc<dyn super::SessionProxyPoolPort>> {
+        self.session_proxy_pool.clone()
     }
 
     #[must_use]

@@ -211,6 +211,7 @@ pub async fn initialize(
         .with_happy_first_token(config.happy_first_token.clone())
         .with_fork_runtime(config.fork_runtime.clone())
         .with_dispatch_limiter(ports.dispatch_limiter())
+        .with_session_proxy_pool(ports.session_proxy_pool())
         .with_session_identity(session_identity)
         .with_timezone(config.timezone)
         .with_live_support(repository.clone()),

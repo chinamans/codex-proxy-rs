@@ -22,6 +22,7 @@ mod oauth_pending;
 mod provider_session_affinity;
 mod provider_session_exclusion;
 mod runtime_change;
+pub(crate) mod session_proxy_pool;
 pub(crate) mod worker_lease;
 
 pub use admin_account_runtime::*;

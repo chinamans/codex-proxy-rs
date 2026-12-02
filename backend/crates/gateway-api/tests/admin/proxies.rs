@@ -127,7 +127,56 @@ async fn proxy_location_rejects_invalid_and_incomplete_input() {
 }
 
 #[derive(Default)]
-pub(super) struct MemoryProxies(Mutex<Vec<ProxyRecord>>);
+pub(super) struct MemoryProxies(
+    Mutex<Vec<ProxyRecord>>,
+    Mutex<Option<gateway_admin::model::session_proxy_pool::SessionProxyPoolSettings>>,
+);
+
+#[async_trait]
+impl gateway_admin::ports::session_proxy_pool::SessionProxyPoolStore for MemoryProxies {
+    async fn load(
+        &self,
+    ) -> AdminStoreResult<gateway_admin::model::session_proxy_pool::SessionProxyPoolOverview> {
+        use gateway_admin::model::session_proxy_pool::*;
+        let settings = self
+            .1
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or(SessionProxyPoolSettings {
+                revision: 1,
+                enabled: false,
+                binding_strategy: SessionProxyBindingStrategy::AccountFirst,
+                max_sessions_per_proxy: 10,
+                idle_ttl_minutes: 30,
+                member_ids: vec![],
+            });
+        Ok(SessionProxyPoolOverview {
+            settings,
+            members: vec![],
+            occupancy: None,
+        })
+    }
+    async fn replace(
+        &self,
+        settings: &gateway_admin::model::session_proxy_pool::SessionProxyPoolSettings,
+        _: &MutationContext,
+    ) -> AdminStoreResult<Revision> {
+        let mut saved = self.1.lock().unwrap();
+        if settings.revision != saved.as_ref().map_or(1, |s| s.revision) {
+            return Err(AdminStoreError::new(
+                AdminStoreErrorKind::StaleRevision,
+                "pool",
+                "stale",
+            ));
+        }
+        let mut next = settings.clone();
+        next.revision += 1;
+        let revision = Revision::new(next.revision).unwrap();
+        *saved = Some(next);
+        Ok(revision)
+    }
+}
 
 #[tokio::test]
 async fn proxy_enabled_updates_preserve_connection_and_omitted_state() {
@@ -172,6 +221,12 @@ fn missing() -> AdminStoreError {
 
 #[async_trait]
 impl ProxyStore for MemoryProxies {
+    fn session_proxy_pool(
+        &self,
+    ) -> Option<&dyn gateway_admin::ports::session_proxy_pool::SessionProxyPoolStore> {
+        Some(self)
+    }
+
     async fn remove_account(
         &self,
         proxy_id: &str,
@@ -426,7 +481,7 @@ async fn request(
         builder = builder.header(header::COOKIE, "cpr_session=valid-session");
     }
     let body = body.map_or_else(Body::empty, |body| Body::from(body.to_string()));
-    let response = gateway_api::admin::proxies::router::<AdminTestState>()
+    let response = gateway_api::admin::router::<AdminTestState>()
         .with_state(fixture.state())
         .oneshot(
             builder
@@ -1076,4 +1131,46 @@ async fn proxy_websocket_capacity_round_trips_and_preserves_omitted_updates() {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(result["data"][0]["httpStatus"], 400);
     }
+}
+
+#[tokio::test]
+async fn session_proxy_settings_require_admin_validate_limits_and_reject_stale_writers() {
+    let fixture = AdminTestFixture::new().await;
+    fixture.auth.insert_session("valid-session");
+    let path = "/api/admin/settings/session-proxy-pool";
+    let (status, page) = request(&fixture, path, None, true).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(page["data"]["occupancy"].is_null());
+    let mut fields = page["data"]["settings"].clone();
+    assert_eq!(fields["bindingStrategy"], "account_first");
+    for body in [None, Some(fields.clone())] {
+        assert_eq!(
+            request(&fixture, path, body, false).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    for (field, value) in [
+        ("maxSessionsPerProxy", json!(0)),
+        ("idleTtlMinutes", json!(10081)),
+        ("memberIds", json!(["duplicate", "duplicate"])),
+    ] {
+        let mut invalid = fields.clone();
+        invalid[field] = value;
+        assert_eq!(
+            request(&fixture, path, Some(invalid), true).await.0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    fields["bindingStrategy"] = json!("session_first");
+    fields["enabled"] = json!(true);
+    let (status, saved) = request(&fixture, path, Some(fields.clone()), true).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        saved["data"]["settings"]["bindingStrategy"],
+        "session_first"
+    );
+    assert_eq!(
+        request(&fixture, path, Some(fields), true).await.0,
+        StatusCode::CONFLICT
+    );
 }

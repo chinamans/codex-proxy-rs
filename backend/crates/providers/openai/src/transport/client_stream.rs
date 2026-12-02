@@ -322,7 +322,7 @@ impl CodexBackendClient {
             &websocket_request,
         )
         .map_err(CodexClientError::WebSocketEncode)?;
-        websocket_create.connection.outbound_proxy = self.outbound_proxy.clone();
+        websocket_create.connection.egress_route = self.egress_route.clone();
         websocket_create.connection.preconnect_identity =
             self.preconnect_owner.clone().zip(self.credential_revision);
         // WS 冷建连与快路径后台握手均给 HTTP 留一次名额，HTTP 使用原预算视图
@@ -671,7 +671,7 @@ impl CodexBackendClient {
             .or(request.previous_response_id())?;
         let mut key = CodexWebSocketPoolKey::new(&self.base_url, account_id, conversation_id)
             .with_egress_key(&self.egress_key)
-            .with_outbound_proxy(self.outbound_proxy.as_ref())
+            .with_outbound_proxy(self.egress_route.proxy())
             .with_connection_profile(connection_profile)
             .with_installation_id(context.installation_id);
         key = key.with_routing_affinity(self.routing_affinity.as_ref().map(|pin| pin.id()));
@@ -734,7 +734,7 @@ impl CodexBackendClient {
             &generate_key(),
             websocket_header_pairs(&headers),
         );
-        opening.outbound_proxy = self.outbound_proxy.clone();
+        opening.egress_route = self.egress_route.clone();
         opening.preconnect_identity = self.preconnect_owner.clone().zip(self.credential_revision);
         pool.schedule_preconnect(key, opening, downstream);
         Ok(())

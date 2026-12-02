@@ -368,7 +368,7 @@ impl CodexWebSocketPool {
         }
         let permit = self.connect_semaphore.clone().try_acquire_owned().ok()?;
         let proxy = self
-            .try_preconnect_proxy_capacity(opening.outbound_proxy.as_ref())
+            .try_preconnect_proxy_capacity(opening.egress_route.proxy())
             .ok()?;
         let mut state = self.lock_state();
         let state = &mut state.preconnect;

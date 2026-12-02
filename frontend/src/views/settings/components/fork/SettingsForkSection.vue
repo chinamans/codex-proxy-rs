@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { ZButton, ZCheckbox, ZFormItem, ZIconButton, ZInput, ZSegmented, ZSelect, ZSwitch, ZTag } from '@codex-proxy/ui'
 import { Plus, RefreshCw, Save, Trash2, Undo2 } from '@lucide/vue'
-import { computed, ref, watch } from 'vue'
+import { computed, ref, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useForkSettings } from '../../composables/useForkSettings'
 import ForkNumber from './ForkNumber.vue'
+import SettingsSessionProxyPool from './SettingsSessionProxyPool.vue'
 
 const props = defineProps<{ active: boolean }>()
 const { t } = useI18n({ useScope: 'global' })
@@ -141,11 +142,15 @@ watch(() => props.active, (active) => {
   if (active && !state.value && !busy.value)
     void load()
 }, { immediate: true })
-defineExpose({ hasChanges })
+const poolSection = useTemplateRef<InstanceType<typeof SettingsSessionProxyPool>>('poolSection')
+defineExpose({
+  hasChanges: computed(() => hasChanges.value || !!poolSection.value?.hasChanges),
+})
 </script>
 
 <template>
   <div class="min-w-0">
+    <SettingsSessionProxyPool ref="poolSection" :active="active" class="mb-7" />
     <div class="flex flex-wrap items-center justify-between gap-3">
       <div class="flex flex-wrap items-center gap-3">
         <ZSegmented v-model="view" :options="[{ label: t('forkSettings.editSaved'), value: 'saved' }, { label: t('forkSettings.currentActive'), value: 'active' }]" :aria-label="t('forkSettings.configView')" />
