@@ -41,6 +41,7 @@ export interface SessionProxyPoolSettings {
   bindingStrategy: 'account_first' | 'session_first'
   maxSessionsPerProxy: number
   idleTtlMinutes: number
+  memberMode: 'all' | 'selected'
   memberIds: string[]
 }
 export interface SessionProxyPoolMember {
@@ -61,5 +62,5 @@ export function getSessionProxyPool(options: RequestOptions = {}) {
   return request<SessionProxyPoolOverview>({ url: '/api/admin/settings/session-proxy-pool', method: 'GET', ...options })
 }
 export function saveSessionProxyPool(data: SessionProxyPoolSettings) {
-  return request<SessionProxyPoolOverview>({ url: '/api/admin/settings/session-proxy-pool', method: 'POST', data })
+  return request<SessionProxyPoolOverview>({ url: '/api/admin/settings/session-proxy-pool', method: 'POST', params: { supportsMemberMode: true }, data })
 }

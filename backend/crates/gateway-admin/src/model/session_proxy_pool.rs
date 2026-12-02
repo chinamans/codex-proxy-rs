@@ -14,6 +14,15 @@ pub enum SessionProxyBindingStrategy {
     SessionFirst,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionProxyMemberMode {
+    All,
+    // 旧管理端未发送成员模式，其名单仍按手动选择保存
+    #[default]
+    Selected,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SessionProxyPoolSettings {
@@ -22,6 +31,8 @@ pub struct SessionProxyPoolSettings {
     pub binding_strategy: SessionProxyBindingStrategy,
     pub max_sessions_per_proxy: u32,
     pub idle_ttl_minutes: u32,
+    #[serde(default)]
+    pub member_mode: SessionProxyMemberMode,
     pub member_ids: Vec<String>,
 }
 
@@ -39,6 +50,9 @@ impl SessionProxyPoolSettings {
         }
         if !(1..=10080).contains(&self.idle_ttl_minutes) {
             return Err(AdminError::invalid("空闲有效期须在 1 到 10080 分钟之间"));
+        }
+        if self.member_mode == SessionProxyMemberMode::All && !self.member_ids.is_empty() {
+            return Err(AdminError::invalid("全部代理模式不能指定手动成员"));
         }
         let mut unique = HashSet::new();
         if self.member_ids.len() > Self::MAX_MEMBERS

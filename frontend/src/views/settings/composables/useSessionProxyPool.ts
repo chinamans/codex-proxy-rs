@@ -1,6 +1,6 @@
 import type { SessionProxyPoolMember, SessionProxyPoolOverview, SessionProxyPoolSettings } from '@/api'
 import { isEqual } from 'es-toolkit'
-import { computed, onScopeDispose, ref, shallowRef, toRaw, watch } from 'vue'
+import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { getProxies, getSessionProxyPool, saveSessionProxyPool } from '@/api'
 import { useRequestState } from '@/composables/useRequestState'
 import { t } from '@/i18n'
@@ -23,7 +23,17 @@ export function useSessionProxyPool(active: () => boolean) {
   let disposed = false
   let timer: ReturnType<typeof setTimeout> | undefined
   const busy = computed(() => saving.value || request.loading.value)
-  const hasChanges = computed(() => !!draft.value && !!overview.value && !isEqual(draft.value, overview.value.settings))
+  const directoryActive = computed(() => active() && draft.value?.memberMode === 'selected')
+  const payload = computed(() => {
+    const settings = draft.value
+    return settings && {
+      ...settings,
+      memberIds: settings.memberMode === 'selected'
+        ? [...settings.memberIds]
+        : [],
+    }
+  })
+  const hasChanges = computed(() => !!payload.value && !!overview.value && !isEqual(payload.value, overview.value.settings))
   const selected = computed(() => (draft.value?.memberIds ?? []).map(id => ({
     id,
     record: labels.value.get(id),
@@ -40,10 +50,10 @@ export function useSessionProxyPool(active: () => boolean) {
   function accept(value: SessionProxyPoolOverview) {
     overview.value = value
     draft.value = structuredClone(value.settings)
-    remember([
-      ...candidates.value,
-      ...value.members,
-    ])
+    if (value.settings.memberMode === 'selected')
+      remember(candidates.value.concat(value.members))
+    else
+      labels.value = new Map()
   }
   async function load() {
     if (busy.value || hasChanges.value)
@@ -58,7 +68,7 @@ export function useSessionProxyPool(active: () => boolean) {
     finally { request.finish(id) }
   }
   async function loadDirectory() {
-    if (!active())
+    if (!directoryActive.value)
       return
     const id = directory.start()
     try {
@@ -89,7 +99,7 @@ export function useSessionProxyPool(active: () => boolean) {
     clearTimeout(timer)
     directory.invalidate()
     candidates.value = []
-    if (active())
+    if (directoryActive.value)
       timer = setTimeout(() => { void loadDirectory() }, delay)
   }
   watch(search, () => {
@@ -97,16 +107,10 @@ export function useSessionProxyPool(active: () => boolean) {
     scheduleDirectory(240)
   })
   watch(page, () => scheduleDirectory(0))
+  watch(directoryActive, () => scheduleDirectory(0))
   watch(active, (value) => {
-    if (value) {
-      if (!overview.value)
-        void load()
-      scheduleDirectory(0)
-    }
-    else {
-      clearTimeout(timer)
-      directory.invalidate()
-    }
+    if (value && !overview.value)
+      void load()
   }, { immediate: true })
   function add(id: string) {
     const item = candidates.value.find(row => row.id === id)
@@ -124,11 +128,11 @@ export function useSessionProxyPool(active: () => boolean) {
       accept(overview.value)
   }
   async function save() {
-    if (!draft.value || busy.value || !hasChanges.value)
+    if (!payload.value || busy.value || !hasChanges.value)
       return
     saving.value = true
     try {
-      const value = await saveSessionProxyPool(structuredClone(toRaw(draft.value)))
+      const value = await saveSessionProxyPool(payload.value)
       if (!disposed) {
         accept(value)
         notification.success({

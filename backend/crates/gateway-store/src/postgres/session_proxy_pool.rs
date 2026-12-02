@@ -9,8 +9,8 @@ use gateway_admin::{
         MutationContext, Revision as AdminRevision,
         audit::MutationAuditOperation,
         session_proxy_pool::{
-            SessionProxyBindingStrategy, SessionProxyMemberStatus, SessionProxyPoolOverview,
-            SessionProxyPoolSettings,
+            SessionProxyBindingStrategy, SessionProxyMemberMode, SessionProxyMemberStatus,
+            SessionProxyPoolOverview, SessionProxyPoolSettings,
         },
     },
     ports::{
@@ -105,6 +105,11 @@ async fn settings(tx: &mut Transaction<'_, Postgres>) -> StoreResult<SessionProx
         .map_err(db)?,
         idle_ttl_minutes: u32::try_from(row.try_get::<i32, _>("idle_ttl_minutes").map_err(db)?)
             .map_err(db)?,
+        member_mode: match row.try_get::<&str, _>("member_mode").map_err(db)? {
+            "all" => SessionProxyMemberMode::All,
+            "selected" => SessionProxyMemberMode::Selected,
+            _ => return Err(bad_data()),
+        },
         member_ids: row.try_get("member_ids").map_err(db)?,
     })
 }
@@ -121,8 +126,17 @@ impl PgSessionProxyPoolRepository {
         let mut routes = BTreeMap::new();
         let mut fixed_by_account = BTreeMap::new();
         if settings.enabled {
-            let rows = sqlx::query("select p.id,p.enabled,p.proxy_url,p.max_websocket_connections,p.revision,p.last_test_at,p.last_test_success,p.last_test_latency_ms,p.auto_location,p.location_country,p.location_region,p.location_city,p.location_timezone,p.detected_location_json, m.proxy_id is not null as member, exists(select 1 from managed_ipv6_leases l where l.proxy_id = p.id) as managed_ipv6 from outbound_proxies p left join session_proxy_pool_members m on m.proxy_id = p.id")
-                .fetch_all(&mut *tx).await.map_err(db)?;
+            let rows = sqlx::query(
+                "select p.id, p.enabled, p.proxy_url, p.max_websocket_connections, p.revision,
+                        p.last_test_at, p.last_test_success, p.last_test_latency_ms,
+                        p.auto_location, p.location_country, p.location_region, p.location_city,
+                        p.location_timezone, p.detected_location_json, m.proxy_id is not null as member,
+                        exists (select 1 from managed_ipv6_leases l where l.proxy_id = p.id) as managed_ipv6
+                 from outbound_proxies p left join session_proxy_pool_effective_members m on m.proxy_id = p.id",
+            )
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(db)?;
             for row in rows {
                 let id: String = row.try_get("id").map_err(db)?;
                 let proxy = OutboundProxy::parse(row.try_get("proxy_url").map_err(db)?)
@@ -173,8 +187,14 @@ impl SessionProxyPoolStore for PgProxyRepository {
     async fn load(&self) -> AdminStoreResult<SessionProxyPoolOverview> {
         let mut tx = read_transaction(&self.pool).await.map_err(unavailable)?;
         let settings = settings(&mut tx).await.map_err(unavailable)?;
-        let rows = sqlx::query("select p.id,p.name,p.enabled,p.last_test_at,p.last_test_success,p.last_test_latency_ms from session_proxy_pool_members m join outbound_proxies p on p.id=m.proxy_id order by p.name,p.id")
-            .fetch_all(&mut *tx).await.map_err(unavailable)?;
+        let rows = sqlx::query(
+            "select p.id, p.name, p.enabled, p.last_test_at, p.last_test_success, p.last_test_latency_ms
+             from session_proxy_pool_effective_members m join outbound_proxies p on p.id = m.proxy_id
+             order by p.name, p.id",
+        )
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(unavailable)?;
         let mut members = Vec::with_capacity(rows.len());
         for row in rows {
             members.push(SessionProxyMemberStatus {
@@ -193,7 +213,10 @@ impl SessionProxyPoolStore for PgProxyRepository {
         }
         tx.commit().await.map_err(unavailable)?;
         let occupancy = match &self.session_proxy_usage {
-            Some(usage) => usage.occupied(&settings.member_ids).await.ok(),
+            Some(usage) => {
+                let ids: Vec<_> = members.iter().map(|member| member.id.clone()).collect();
+                usage.occupied(&ids).await.ok()
+            }
             None => None,
         };
         Ok(SessionProxyPoolOverview {
@@ -236,8 +259,25 @@ impl SessionProxyPoolStore for PgProxyRepository {
             SessionProxyBindingStrategy::AccountFirst => "account_first",
             SessionProxyBindingStrategy::SessionFirst => "session_first",
         };
-        let changed = sqlx::query("update session_proxy_pool_settings set enabled=$1,binding_strategy=$2,max_sessions_per_proxy=$3,idle_ttl_minutes=$4,revision=revision+1 where singleton and revision=$5")
-            .bind(next.enabled).bind(strategy).bind(i32::try_from(next.max_sessions_per_proxy).map_err(unavailable)?).bind(i32::try_from(next.idle_ttl_minutes).map_err(unavailable)?).bind(i64::try_from(next.revision).map_err(unavailable)?).execute(&mut *tx).await.map_err(unavailable)?;
+        let member_mode = match next.member_mode {
+            SessionProxyMemberMode::All => "all",
+            SessionProxyMemberMode::Selected => "selected",
+        };
+        let changed = sqlx::query(
+            "update session_proxy_pool_settings
+             set enabled=$1, binding_strategy=$2, max_sessions_per_proxy=$3, idle_ttl_minutes=$4,
+                 member_mode=$5, revision=revision+1
+             where singleton and revision=$6",
+        )
+        .bind(next.enabled)
+        .bind(strategy)
+        .bind(i32::try_from(next.max_sessions_per_proxy).map_err(unavailable)?)
+        .bind(i32::try_from(next.idle_ttl_minutes).map_err(unavailable)?)
+        .bind(member_mode)
+        .bind(i64::try_from(next.revision).map_err(unavailable)?)
+        .execute(&mut *tx)
+        .await
+        .map_err(unavailable)?;
         if changed.rows_affected() != 1 {
             return Err(admin_error(
                 AdminStoreErrorKind::StaleRevision,
@@ -264,6 +304,7 @@ impl SessionProxyPoolStore for PgProxyRepository {
                 old.idle_ttl_minutes != next.idle_ttl_minutes,
                 "idleTtlMinutes",
             ),
+            (old.member_mode != next.member_mode, "memberMode"),
             (old.member_ids != ids, "memberIds"),
         ]
         .into_iter()

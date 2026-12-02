@@ -6,7 +6,10 @@ use gateway_admin::{
     model::{
         MutationActor, MutationContext,
         proxies::{NewProxy, ProxyRecord, ProxyTestResult, UpdateProxy},
-        session_proxy_pool::SessionProxyBindingStrategy::{self, AccountFirst, SessionFirst},
+        session_proxy_pool::{
+            SessionProxyBindingStrategy::{self, AccountFirst, SessionFirst},
+            SessionProxyMemberMode,
+        },
     },
     ports::{proxy::ProxyStore, session_proxy_pool::SessionProxyPoolStore},
 };
@@ -83,7 +86,11 @@ pub(super) async fn healthy_proxy(proxies: &dyn ProxyStore, name: &str) -> Proxy
         .record
 }
 
-async fn account(bundle: &StoreBundle, name: &str, fixed: Option<&ProxyRecord>) -> ProviderAccount {
+pub(super) async fn account(
+    bundle: &StoreBundle,
+    name: &str,
+    fixed: Option<&ProxyRecord>,
+) -> ProviderAccount {
     let accounts = bundle.provider_ports().accounts();
     let id = ProviderAccountId::new(name).unwrap();
     accounts
@@ -118,6 +125,7 @@ pub(super) async fn save_policy(
 ) {
     let mut next = policy.load().await.unwrap().settings;
     next.enabled = enabled;
+    next.member_mode = SessionProxyMemberMode::Selected;
     next.member_ids = vec![member.to_owned()];
     next.binding_strategy = strategy;
     next.max_sessions_per_proxy = 2;
@@ -139,7 +147,7 @@ fn edit_proxy(proxy: &ProxyRecord) -> UpdateProxy {
     }
 }
 
-fn assert_proxy(route: &SessionProxyRoute, expected: &ProxyRecord) {
+pub(super) fn assert_proxy(route: &SessionProxyRoute, expected: &ProxyRecord) {
     let SessionProxyRoute::Proxy { id, proxy, .. } = route else {
         panic!("expected proxy {}, got direct", expected.id);
     };
@@ -147,7 +155,7 @@ fn assert_proxy(route: &SessionProxyRoute, expected: &ProxyRecord) {
     assert_eq!(proxy, &expected.proxy);
 }
 
-async fn claim(
+pub(super) async fn claim(
     pool: &dyn SessionProxyPoolPort,
     account: &ProviderAccount,
     session: &str,
@@ -219,6 +227,69 @@ async fn account_first_shares_fixed_and_automatic_capacity_across_accounts() {
             .get(&member.id),
         Some(&2)
     );
+    drop((pool, proxies, bundle));
+    db.close().await;
+}
+
+#[tokio::test]
+async fn all_mode_assigns_a_new_129th_proxy_after_the_first_128_are_full() {
+    let Some((db, bundle)) = isolated_store("pool_129").await else {
+        return;
+    };
+    let proxies = bundle.admin_ports().proxies();
+    let policy = proxies.session_proxy_pool().unwrap();
+    let pool = bundle.provider_ports().session_proxy_pool().unwrap();
+    let account = account(&bundle, "acct_pool_129", None).await;
+    let prefix = uuid::Uuid::new_v4().simple().to_string();
+    // 前 128 个出口都比最后加入的出口快，新增出口必须从实际候选的第 129 位获配
+    sqlx::query(
+        "insert into outbound_proxies(id,name,proxy_url,last_test_at,last_test_success,last_test_latency_ms)
+         select $1::text || '-' || i, 'Proxy ' || i, 'http://pool' || i || '.example.invalid:8080', now(), true, 1
+         from generate_series(1,128) as i",
+    )
+    .bind(&prefix)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let mut settings = policy.load().await.unwrap().settings;
+    settings.enabled = true;
+    settings.member_mode = SessionProxyMemberMode::All;
+    settings.max_sessions_per_proxy = 1;
+    policy.replace(&settings, &context()).await.unwrap();
+
+    let session = |index| format!("{prefix}:session:{index}");
+    let first = claim(pool.as_ref(), &account, &session(1)).await;
+    assert!(matches!(first.route, SessionProxyRoute::Proxy { .. }));
+    let original_pin = first.route.pin();
+    first.guard.release().await.unwrap();
+    for i in 2..=128 {
+        let assigned = claim(pool.as_ref(), &account, &session(i)).await;
+        assert!(matches!(assigned.route, SessionProxyRoute::Proxy { .. }));
+        assigned.guard.release().await.unwrap();
+    }
+    assert!(matches!(
+        fresh_route(pool.as_ref(), &account).await.unwrap(),
+        Some(SessionProxyRoute::Direct)
+    ));
+
+    let added = healthy_proxy(proxies.as_ref(), "added-129").await;
+    let next = claim(pool.as_ref(), &account, &session(129)).await;
+    assert_proxy(&next.route, &added);
+    next.guard.release().await.unwrap();
+    let overflow = claim(pool.as_ref(), &account, &session(130)).await;
+    assert!(matches!(overflow.route, SessionProxyRoute::Direct));
+    overflow.guard.release().await.unwrap();
+    let repeat = claim(pool.as_ref(), &account, &session(1)).await;
+    assert_eq!(repeat.route.pin(), original_pin);
+    repeat.guard.release().await.unwrap();
+    let occupancy = policy
+        .load()
+        .await
+        .unwrap()
+        .occupancy
+        .expect("Redis occupancy");
+    assert_eq!(occupancy.len(), 129);
+    assert!(occupancy.values().all(|slots| *slots == 1));
     drop((pool, proxies, bundle));
     db.close().await;
 }

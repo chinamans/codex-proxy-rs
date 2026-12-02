@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import type { SessionProxyPoolMember } from '@/api'
-import { ZButton, ZForm, ZFormItem, ZIconButton, ZInput, ZSegmented, ZSelect, ZSwitch, ZTag } from '@codex-proxy/ui'
+import { ZButton, ZForm, ZFormItem, ZIconButton, ZInput, ZPagination, ZSegmented, ZSelect, ZSwitch, ZTag } from '@codex-proxy/ui'
 import { ChevronLeft, ChevronRight, Plus, RefreshCw, Save, Trash2, Undo2 } from '@lucide/vue'
 import { useMediaQuery } from '@vueuse/core'
-import { computed, ref, watch } from 'vue'
+import { computed, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useSessionProxyPool } from '../../composables/useSessionProxyPool'
 import ForkNumber from './ForkNumber.vue'
@@ -13,6 +13,29 @@ const compactFields = useMediaQuery('(max-width: 639px)')
 const { t } = useI18n({ useScope: 'global' })
 const { overview, draft, busy, saving, search, page, totalPages, selected, options, hasChanges, limit, loading, error, directoryLoading, directoryError, load, loadDirectory, save, reset, add, remove } = useSessionProxyPool(() => props.active)
 const chosen = ref<string>()
+const statusId = useId()
+const statusExpanded = ref(false)
+const statusPage = ref(1)
+const statusPageSize = ref(10)
+const allMembers = computed(() => draft.value?.memberMode === 'all' && overview.value?.settings.memberMode === 'all'
+  ? overview.value.members
+  : undefined)
+const visibleMembers = computed(() => {
+  if (draft.value?.memberMode === 'selected')
+    return selected.value
+  if (!statusExpanded.value || !allMembers.value)
+    return []
+  const start = (statusPage.value - 1) * statusPageSize.value
+  return allMembers.value.slice(start, start + statusPageSize.value).map(record => ({ id: record.id, record }))
+})
+watch([
+  () => allMembers.value?.length ?? 0,
+  statusPageSize,
+], ([count, size]) => {
+  if (!count)
+    statusExpanded.value = false
+  statusPage.value = Math.min(statusPage.value, Math.max(1, Math.ceil(count / size)))
+})
 const modes = computed(() => [
   {
     label: t('forkSettings.pool.accountFirst'),
@@ -21,6 +44,16 @@ const modes = computed(() => [
   {
     label: t('forkSettings.pool.sessionFirst'),
     value: 'session_first',
+  },
+])
+const memberModes = computed(() => [
+  {
+    label: t('forkSettings.pool.allProxies'),
+    value: 'all',
+  },
+  {
+    label: t('forkSettings.pool.manualSelection'),
+    value: 'selected',
   },
 ])
 function health(row?: SessionProxyPoolMember) {
@@ -96,37 +129,52 @@ defineExpose({ hasChanges })
         {{ t('forkSettings.pool.leaseHint') }}
       </p>
       <h3 class="mt-5 text-z-sm font-semibold">
-        {{ t('forkSettings.pool.members') }} <span class="text-z-text-secondary">{{ selected.length }} / {{ limit }}</span>
+        {{ t('forkSettings.pool.members') }}
+        <span v-if="draft.memberMode === 'selected'" class="text-z-text-secondary">{{ selected.length }} / {{ limit }}</span>
+        <span v-else-if="allMembers" class="text-z-text-secondary">{{ allMembers.length }}</span>
       </h3>
-      <div class="mt-2 flex max-w-6xl flex-wrap items-center gap-2">
-        <ZInput v-model="search" :aria-label="t('forkSettings.pool.search')" :placeholder="t('forkSettings.pool.search')" :disabled="busy" class="w-full sm:w-48" />
-        <ZSelect v-model="chosen" :aria-label="t('forkSettings.pool.choose')" :placeholder="t('forkSettings.pool.choose')" :options="choices" :disabled="busy || directoryLoading || !choices.length" class="w-full sm:w-64" />
-        <ZIconButton :aria-label="t('forkSettings.pool.add')" :title="t('forkSettings.pool.add')" :disabled="busy || !chosen || selected.length >= limit" @click="addChosen">
-          <Plus class="size-4" />
-        </ZIconButton>
-        <template v-if="totalPages > 1">
-          <ZIconButton :aria-label="t('forkSettings.pool.prev')" :disabled="directoryLoading || busy || page <= 1" @click="page--">
-            <ChevronLeft class="size-4" />
-          </ZIconButton>
-          <span class="text-z-sm text-z-text-secondary">{{ page }} / {{ totalPages }}</span>
-          <ZIconButton :aria-label="t('forkSettings.pool.next')" :disabled="directoryLoading || busy || page >= totalPages" @click="page++">
-            <ChevronRight class="size-4" />
-          </ZIconButton>
-        </template>
-      </div>
-      <p v-if="directoryError" class="mt-2 text-z-error" role="alert">
-        {{ directoryError }} <ZButton :disabled="directoryLoading" @click="loadDirectory">
-          {{ t('forkSettings.retry') }}
+      <ZSegmented v-model="draft.memberMode" :disabled="busy" :aria-label="t('forkSettings.pool.members')" :options="memberModes" class="mt-2" />
+      <template v-if="draft.memberMode === 'all'">
+        <p class="mt-2 text-z-sm text-z-text-secondary">
+          {{ t('forkSettings.pool.allHint') }}
+        </p>
+        <ZButton v-if="allMembers?.length" size="small" variant="text" :aria-expanded="statusExpanded" :aria-controls="statusExpanded ? statusId : undefined" class="mt-2" @click="statusExpanded = !statusExpanded">
+          <template #icon>
+            <ChevronRight class="size-4 transition-transform motion-reduce:transition-none" :class="{ 'rotate-90': statusExpanded }" />
+          </template>{{ t('forkSettings.pool.memberStatus') }}
         </ZButton>
-      </p>
-      <p v-else-if="!directoryLoading && !choices.length" class="mt-2 text-z-sm text-z-text-secondary">
-        {{ t('forkSettings.pool.noCandidates') }}
-      </p>
-      <p v-if="!selected.length" class="mt-3 text-z-sm text-z-text-secondary">
-        {{ t('forkSettings.pool.empty') }}
-      </p>
-      <ul v-else class="mt-3 grid max-w-3xl gap-2">
-        <li v-for="item in selected" :key="item.id" class="flex min-w-0 flex-wrap items-center gap-2">
+      </template>
+      <template v-else>
+        <div class="mt-2 flex max-w-6xl flex-wrap items-center gap-2">
+          <ZInput v-model="search" :aria-label="t('forkSettings.pool.search')" :placeholder="t('forkSettings.pool.search')" :disabled="busy" class="w-full sm:w-48" />
+          <ZSelect v-model="chosen" :aria-label="t('forkSettings.pool.choose')" :placeholder="t('forkSettings.pool.choose')" :options="choices" :disabled="busy || directoryLoading || !choices.length" class="w-full sm:w-64" />
+          <ZIconButton :aria-label="t('forkSettings.pool.add')" :title="t('forkSettings.pool.add')" :disabled="busy || !chosen || selected.length >= limit" @click="addChosen">
+            <Plus class="size-4" />
+          </ZIconButton>
+          <template v-if="totalPages > 1">
+            <ZIconButton :aria-label="t('forkSettings.pool.prev')" :disabled="directoryLoading || busy || page <= 1" @click="page--">
+              <ChevronLeft class="size-4" />
+            </ZIconButton>
+            <span class="text-z-sm text-z-text-secondary">{{ page }} / {{ totalPages }}</span>
+            <ZIconButton :aria-label="t('forkSettings.pool.next')" :disabled="directoryLoading || busy || page >= totalPages" @click="page++">
+              <ChevronRight class="size-4" />
+            </ZIconButton>
+          </template>
+        </div>
+        <p v-if="directoryError" class="mt-2 text-z-error" role="alert">
+          {{ directoryError }} <ZButton :disabled="directoryLoading" @click="loadDirectory">
+            {{ t('forkSettings.retry') }}
+          </ZButton>
+        </p>
+        <p v-else-if="!directoryLoading && !choices.length" class="mt-2 text-z-sm text-z-text-secondary">
+          {{ t('forkSettings.pool.noCandidates') }}
+        </p>
+        <p v-if="!selected.length" class="mt-3 text-z-sm text-z-text-secondary">
+          {{ t('forkSettings.pool.empty') }}
+        </p>
+      </template>
+      <ul v-if="visibleMembers.length" :id="allMembers ? statusId : undefined" class="mt-3 grid max-w-3xl gap-2">
+        <li v-for="item in visibleMembers" :key="item.id" class="flex min-w-0 flex-wrap items-center gap-2">
           <div class="min-w-0 flex-1 break-all text-z-sm">
             <span>{{ item.record?.name ?? item.id }}</span>
             <div v-if="item.record?.lastTestAtDisplay" class="text-z-xs text-z-text-secondary">
@@ -137,11 +185,12 @@ defineExpose({ hasChanges })
             {{ health(item.record) }}
           </ZTag>
           <span class="text-z-sm text-z-text-secondary">{{ t('forkSettings.pool.used') }} {{ overview?.occupancy?.[item.id] ?? '—' }} / {{ draft.maxSessionsPerProxy }}</span>
-          <ZIconButton :aria-label="t('forkSettings.pool.remove', { name: item.record?.name ?? item.id })" :disabled="busy" @click="remove(item.id)">
+          <ZIconButton v-if="draft.memberMode === 'selected'" :aria-label="t('forkSettings.pool.remove', { name: item.record?.name ?? item.id })" :disabled="busy" @click="remove(item.id)">
             <Trash2 class="size-4" />
           </ZIconButton>
         </li>
       </ul>
+      <ZPagination v-if="allMembers && statusExpanded" v-model:current-page="statusPage" v-model:page-size="statusPageSize" :total="allMembers.length" :page-sizes="[10, 20]" hide-on-single-page class="max-w-3xl" />
     </template>
   </section>
 </template>

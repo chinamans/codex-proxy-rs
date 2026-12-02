@@ -2254,9 +2254,16 @@ HTTP 返回 `429`，`error.code` 为 `key_daily_budget_exceeded` 或 `key_weekly
 
 ### 二开配置
 
-会话代理池单独使用 `/api/admin/settings/session-proxy-pool`。`GET` 的 `data.settings` 含 `revision`、`enabled`、`bindingStrategy`（`account_first` 或 `session_first`）、`memberIds`、`maxSessionsPerProxy`（1–10000）和 `idleTtlMinutes`（1–10080）。`data.members` 返回已选成员的 ID、名称、启用状态及最近检测时间、成功标记和延迟；`data.occupancy` 按代理 ID 给出仍占位的会话数，无法读取时为 `null`。响应不含连接地址或认证。
+会话代理池单独使用 `/api/admin/settings/session-proxy-pool`。`GET` 的 `data.settings` 含 `revision`、`enabled`、`bindingStrategy`（`account_first` 或 `session_first`）、`memberMode`、`memberIds`、`maxSessionsPerProxy`（1–10000）和 `idleTtlMinutes`（1–10080）。`enabled` 控制是否使用代理池，`memberMode` 决定成员范围。
 
-`POST` 的 JSON 正文是完整的 `settings` 对象，必须携带上次读取的 `revision`；成功返回新的概览，旧版本返回 `409`。最多选择 128 个已有普通代理；新增成员须已启用，不支持重复 ID 或独占托管 IPv6。此设置存于 PostgreSQL，多个实例共享；原 `/fork` 接口和本机覆盖文件不包含这些字段。
+| `memberMode` | `memberIds` | `data.members` |
+| --- | --- | --- |
+| `all`（初始默认值） | 必须为 `[]` | 当前全部已启用的普通代理，含后续新增或启用的代理，无 128 项限制 |
+| `selected` | 手动名单，最多 128 个不同 ID，允许 `[]` | 手动名单中的代理，含选入后被停用的代理 |
+
+`data.members` 返回各成员的 ID、名称、启用状态、最近检测时间、结果和延迟。`data.occupancy` 按这些成员的 ID 返回仍占位的会话数，无法读取时为 `null`。独占托管 IPv6 不属于共享池。响应不含连接地址或认证。
+
+`POST` 的 JSON 正文是完整的 `settings` 对象，必须携带上次读取的 `revision`。成功返回新的概览，版本过期返回 `409`。新选入手动名单的代理须已启用。新版管理端保存时附带查询参数 `supportsMemberMode=true`。为兼容旧客户端，省略 `memberMode` 的写入按 `selected` 保存。未声明支持成员模式的客户端回传 `memberMode: "all"` 时返回 `409`，防止旧页面把空名单误存为全部代理。此设置存于共享 PostgreSQL，原 `/fork` 接口和本机覆盖文件不包含这些字段。
 
 插件维护周期通过 `plugins.maintenance_intervals_seconds` 保存为实例 UUID 到秒数的映射，
 最多 64 项，每项范围 5–3600，省略的实例使用 30 秒。删除映射恢复默认值，修改需重启，

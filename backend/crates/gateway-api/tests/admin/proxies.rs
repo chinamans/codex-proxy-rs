@@ -149,6 +149,7 @@ impl gateway_admin::ports::session_proxy_pool::SessionProxyPoolStore for MemoryP
                 binding_strategy: SessionProxyBindingStrategy::AccountFirst,
                 max_sessions_per_proxy: 10,
                 idle_ttl_minutes: 30,
+                member_mode: SessionProxyMemberMode::All,
                 member_ids: vec![],
             });
         Ok(SessionProxyPoolOverview {
@@ -1138,33 +1139,68 @@ async fn session_proxy_settings_require_admin_validate_limits_and_reject_stale_w
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
     let path = "/api/admin/settings/session-proxy-pool";
+    let save_path = "/api/admin/settings/session-proxy-pool?supportsMemberMode=true";
     let (status, page) = request(&fixture, path, None, true).await;
     assert_eq!(status, StatusCode::OK);
     assert!(page["data"]["occupancy"].is_null());
     let mut fields = page["data"]["settings"].clone();
     assert_eq!(fields["bindingStrategy"], "account_first");
+    assert_eq!(fields["memberMode"], "all");
+    assert_eq!(fields["memberIds"], json!([]));
     for body in [None, Some(fields.clone())] {
         assert_eq!(
             request(&fixture, path, body, false).await.0,
             StatusCode::UNAUTHORIZED
         );
     }
-    for (field, value) in [
-        ("maxSessionsPerProxy", json!(0)),
-        ("idleTtlMinutes", json!(10081)),
-        ("memberIds", json!(["duplicate", "duplicate"])),
+    for (field, value, expected) in [
+        ("maxSessionsPerProxy", json!(0), StatusCode::BAD_REQUEST),
+        ("idleTtlMinutes", json!(10081), StatusCode::BAD_REQUEST),
+        (
+            "memberMode",
+            json!("unknown"),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        ("memberIds", json!(["unexpected"]), StatusCode::BAD_REQUEST),
     ] {
         let mut invalid = fields.clone();
         invalid[field] = value;
         assert_eq!(
-            request(&fixture, path, Some(invalid), true).await.0,
-            StatusCode::BAD_REQUEST
+            request(&fixture, save_path, Some(invalid), true).await.0,
+            expected,
+            "{field}"
         );
     }
+    // 升级前已打开的页面会原样回传不认识的字段，单独打开总开关不能将流量扩大到全部代理
+    let mut legacy_echo = fields.clone();
+    legacy_echo["enabled"] = json!(true);
+    assert_eq!(
+        request(&fixture, path, Some(legacy_echo), true).await.0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        request(&fixture, path, None, true).await.1["data"]["settings"],
+        fields
+    );
+    let mut manual = fields.clone();
+    manual["memberMode"] = json!("selected");
+    manual["memberIds"] = json!(["duplicate", "duplicate"]);
+    assert_eq!(
+        request(&fixture, path, Some(manual), true).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    // 旧版管理端提交的空名单仍表示手动留空
+    fields.as_object_mut().unwrap().remove("memberMode");
     fields["bindingStrategy"] = json!("session_first");
     fields["enabled"] = json!(true);
     let (status, saved) = request(&fixture, path, Some(fields.clone()), true).await;
     assert_eq!(status, StatusCode::OK);
+    assert_eq!(saved["data"]["settings"]["memberMode"], "selected");
+    let mut all = saved["data"]["settings"].clone();
+    all["memberMode"] = json!("all");
+    let (status, restored) = request(&fixture, save_path, Some(all), true).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(restored["data"]["settings"]["memberMode"], "all");
     assert_eq!(
         saved["data"]["settings"]["bindingStrategy"],
         "session_first"
