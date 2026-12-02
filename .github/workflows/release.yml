@@ -1,323 +1,53 @@
-name: Complete verified v3.53.0 release
+name: macOS ARM64 release artifact recovery
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing application tag
+        description: 'Existing application tag'
         required: true
         type: string
 permissions:
   contents: read
-concurrency:
-  group: release-recovery-${{ inputs.tag }}
-  cancel-in-progress: false
-env:
-  REGISTRY: ghcr.io
-  IMAGE_NAME: chinamans/codex-proxy-rs
 jobs:
-  release-info:
-    if: github.repository == 'chinamans/codex-proxy-rs' && inputs.tag == 'v3.53.0'
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-      actions: read
-    outputs:
-      tag: ${{ steps.release.outputs.tag }}
-      version: ${{ steps.release.outputs.version }}
-      docker_version: ${{ steps.release.outputs.docker_version }}
-      git_sha: ${{ steps.release.outputs.git_sha }}
-      platform_matrix: ${{ steps.release.outputs.platform_matrix }}
-      docker_platforms: ${{ steps.release.outputs.docker_platforms }}
-      previous_tag: ${{ steps.release.outputs.previous_tag }}
-      prerelease: ${{ steps.release.outputs.prerelease }}
+  macos-arm64:
+    name: Build and test the pinned macOS ARM64 binary
+    if: inputs.tag == 'v3.53.0' && github.repository == 'chinamans/codex-proxy-rs'
+    runs-on: macos-26
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: v3.53.0
-          fetch-depth: 0
-      - name: Verify original quality, images and native builds
-        env:
-          GH_TOKEN: ${{ github.token }}
+          ref: 'v3.53.0'
+      - id: toolchain
+        shell: bash
         run: |
           set -euo pipefail
-          python3 - <<'PY'
-          import json, subprocess
-          repo = 'chinamans/codex-proxy-rs'
-          revision = 'fb30b3731967410567b3f02540b97228f860f0a1'
-          assert subprocess.check_output(['git','rev-parse','HEAD'], text=True).strip() == revision
-          def api(endpoint):
-              return json.loads(subprocess.check_output(['gh','api','repos/'+repo+'/actions/'+endpoint]))
-          source = api('runs/46872412023')
-          replacement = api('runs/46877596743')
-          assert source['head_sha'] == revision
-          # 原工作流重新排队时可能尚无 job。两个发布任务仍持有相同的仓库发布锁。
-          current = api('runs/46872412023/jobs?per_page=100')['jobs']
-          assert not any(j['name'] == 'publish' and j['status'] == 'in_progress' for j in current)
-          success = {'release-info','frontend','quality / backend','quality / workflow-lint',
-                     'security / backend-security','security / frontend-security','windows-tests (amd64)','windows-tests (arm64)',
-                     'build-docker-binary (linux-amd64)','build-docker-binary (linux-arm64)',
-                     'build-binary (darwin-amd64)','build-binary (windows-arm64)','build-binary (windows-amd64)',
-                     'build-docker-image (linux/amd64)','build-docker-image (linux/arm64)'}
-          jobs = {j['name']:j for j in api('runs/46872412023/attempts/1/jobs?per_page=100')['jobs']}
-          assert all(jobs[name]['conclusion'] == 'success' for name in success)
-          assert jobs['build-binary (darwin-arm64)']['conclusion'] == 'cancelled'
-          assert source['repository']['full_name'] == replacement['repository']['full_name'] == repo
-          assert replacement['head_sha'] == 'b0b43d5b5ff53f20631c6e609f2f8891b5d535b2'
-          assert replacement['conclusion'] == 'success' and replacement['event'] == 'workflow_dispatch'
-          replacement_jobs = api('runs/46877596743/jobs')['jobs']
-          assert len(replacement_jobs) == 1 and replacement_jobs[0]['conclusion'] == 'success'
-          PY
-      - id: release
+          test "$(git rev-parse HEAD)" = fb30b3731967410567b3f02540b97228f860f0a1
+          test "$(uname -m)" = arm64
+          ruby .github/scripts/toolchains.rb >> "$GITHUB_OUTPUT"
+      - name: Build and run native release smoke tests
+        uses: ./.github/actions/build-binary
+        with:
+          rust: ${{ steps.toolchain.outputs.rust }}
+          target: aarch64-apple-darwin
+          platform: darwin-arm64
+          binary: codex-proxy-rs
         env:
-          RELEASE_TAG: ${{ inputs.tag }}
-        run: ruby .github/scripts/release-metadata.rb outputs "$RELEASE_TAG" >> "$GITHUB_OUTPUT"
-
-  package-assets:
-    needs: release-info
-    runs-on: ubuntu-26.04
-    timeout-minutes: 20
-    permissions:
-      contents: read
-      actions: read
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+          CPR_VERSION: '3.53.0'
+          CPR_GIT_SHA: fb30b3731967410567b3f02540b97228f860f0a1
+          CPR_BUILD_TIME: '2026-12-02T11:33:52Z'
+          CPR_BUILD_TYPE: release
+      - name: Preserve native build output
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          ref: ${{ needs.release-info.outputs.git_sha }}
-
-      - name: Download frontend artifact
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          github-token: ${{ github.token }}
-          run-id: '46872412023'
-          name: frontend-dist
-          path: dist/frontend
-
-      - name: Download binary artifacts
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          github-token: ${{ github.token }}
-          run-id: '46872412023'
-          pattern: codex-proxy-rs-*
-          path: dist/binaries
-
-      - name: Download verified macOS ARM64 binary
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          github-token: ${{ github.token }}
-          run-id: '46877596743'
           name: codex-proxy-rs-darwin-arm64
-          path: dist/binaries/codex-proxy-rs-darwin-arm64
-
-      - name: Download sealed plugin assets
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          github-token: ${{ github.token }}
-          run-id: '46872412023'
-          name: plugin-release-assets
-          path: dist/plugin-release-assets
-
-      - name: Package release assets
-        shell: bash
-        env:
-          VERSION: ${{ needs.release-info.outputs.version }}
-          DOCKER_VERSION: ${{ needs.release-info.outputs.docker_version }}
-          PLATFORM_MATRIX: ${{ needs.release-info.outputs.platform_matrix }}
-        run: ruby .github/scripts/package-release.rb archives
-
-      - name: Upload release assets
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: release-assets
-          path: dist/release
+          path: dist/binaries/darwin-arm64/
           if-no-files-found: error
           retention-days: 7
-          # tar.gz 已压缩，Actions 只负责传递原始发行字节。
-          compression-level: 0
-
-  publish:
-    concurrency:
-      group: release-publication
-      queue: max
-    # 产物准备可与测试重叠，版本标签和 GitHub Release 必须等全部质量与镜像验证通过
-    needs: [release-info, package-assets]
-    runs-on: ubuntu-26.04
-    timeout-minutes: 20
-    permissions:
-      contents: write
-      actions: read
-      packages: write
-      id-token: write
-      attestations: write
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.release-info.outputs.git_sha }}
-
-      - name: Verify release is unpublished under the publication lock
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ needs.release-info.outputs.version }}
-        run: ruby .github/scripts/published-channels.rb check "$VERSION"
-
-      - name: Download release assets
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: release-assets
-          path: dist/release
-
-      - name: Download verified image digests
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          github-token: ${{ github.token }}
-          run-id: '46872412023'
-          pattern: image-digest-*
-          path: dist/digests
-          merge-multiple: true
-
-      - name: Confirm verified Linux image digests
+      - name: Confirm native binary identity
+        shell: bash
         run: |
           set -euo pipefail
-          test "$(cat dist/digests/linux-amd64.txt)" = sha256:b338e8e99243c0e48e03c01d0b8d46239487f0cb3f8b52baf3a281bcf4ef2656
-          test "$(cat dist/digests/linux-arm64.txt)" = sha256:c61ea87819a9f4c7d7ce16ba825d0655a7aac8c0a441228f56b7f4e920ecf091
-
-      - name: Setup Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-
-      - name: Install Cosign
-        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
-
-      - name: Login to GHCR
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Assemble candidate image manifest
-        id: manifest
-        shell: bash
-        env:
-          GIT_SHA: ${{ needs.release-info.outputs.git_sha }}
-          DOCKER_PLATFORMS: ${{ needs.release-info.outputs.docker_platforms }}
-        run: |
-          set -euo pipefail
-
-          image="${REGISTRY}/${IMAGE_NAME}"
-          sources=()
-          IFS=',' read -ra platforms <<< "${DOCKER_PLATFORMS}"
-          for platform in "${platforms[@]}"; do
-            platform="${platform//[[:space:]]/}"
-            [ -n "${platform}" ] || continue
-            arch="${platform##*/}"
-            digest="$(cat "dist/digests/linux-${arch}.txt")"
-            if [[ ! "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
-              echo "invalid verified image digest for ${platform}" >&2
-              exit 1
-            fi
-            sources+=("${image}@${digest}")
-          done
-
-          if [ "${#sources[@]}" -eq 0 ]; then
-            echo "missing Docker image sources"
-            exit 1
-          fi
-
-          candidate="${image}:sha-${GIT_SHA}"
-          docker buildx imagetools create -t "$candidate" "${sources[@]}"
-
-          inspect_output="$(docker buildx imagetools inspect "$candidate")"
-          platform_list="$(awk '$1 == "Platform:" { print $2 }' <<< "${inspect_output}")"
-          for platform in "${platforms[@]}"; do
-            if ! grep -Eq "^${platform}(/|$)" <<< "${platform_list}"; then
-              echo "image manifest is missing platform ${platform}"
-              echo "${inspect_output}"
-              exit 1
-            fi
-          done
-
-          digest="$(docker buildx imagetools inspect "$candidate" --format '{{ .Manifest.Digest }}')"
-          if [ -z "${digest}" ]; then
-            echo "missing image digest"
-            exit 1
-          fi
-          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
-
-      - name: Generate container provenance attestation
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
-        with:
-          subject-name: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
-          subject-digest: ${{ steps.manifest.outputs.digest }}
-          push-to-registry: true
-
-      - name: Sign app image digest
-        env:
-          DIGEST: ${{ steps.manifest.outputs.digest }}
-        run: cosign sign --yes "${REGISTRY}/${IMAGE_NAME}@${DIGEST}"
-
-      - name: Prepare release notes
-        shell: bash
-        env:
-          INSTALLATION_NOTES: |
-            ## Linux 一键安装（Docker Compose）
-
-            ```bash
-            curl -fsSLO https://raw.githubusercontent.com/${{ github.repository }}/${{ needs.release-info.outputs.tag }}/deploy/install.sh && CPR_RELEASE_TAG=${{ needs.release-info.outputs.tag }} bash install.sh
-            ```
-
-            ## 📚 文档
-
-            - [GitHub 仓库](https://github.com/${{ github.repository }})
-            - [部署指南](https://github.com/${{ github.repository }}/blob/${{ needs.release-info.outputs.tag }}/deploy/README.md)
-        run: |
-          ruby <<'RUBY'
-          notes = File.readlines('release/notes.md').drop(1).join.strip
-          installation = ENV.fetch('INSTALLATION_NOTES').strip
-          output = File.join(ENV.fetch('RUNNER_TEMP'), 'release-notes.md')
-          File.write(output, "#{notes}\n\n#{installation}\n")
-          RUBY
-
-      - name: Check that the release is unpublished
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ needs.release-info.outputs.version }}
-        run: ruby .github/scripts/published-channels.rb check "$VERSION"
-
-      - name: Generate release asset provenance
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
-        with:
-          subject-path: dist/release/*
-
-      - name: Upload GitHub Release assets
-        id: release
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
-        with:
-          tag_name: ${{ needs.release-info.outputs.tag }}
-          generate_release_notes: true
-          previous_tag: ${{ needs.release-info.outputs.previous_tag }}
-          prerelease: ${{ needs.release-info.outputs.prerelease == 'true' }}
-          # action 保留已公开 Release 的状态，新 Release 上传完成后仍保持草稿
-          draft: true
-          make_latest: 'false'
-          body_path: ${{ runner.temp }}/release-notes.md
-          fail_on_unmatched_files: true
-          files: |
-            dist/release/*
-
-      - name: Publish version and advance latest
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION: ${{ needs.release-info.outputs.version }}
-          DIGEST: ${{ steps.manifest.outputs.digest }}
-          RELEASE_ID: ${{ steps.release.outputs.id }}
-        run: ruby .github/scripts/publish-release.rb
-
-      - name: Publish verified channels to main
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION: ${{ needs.release-info.outputs.version }}
-        run: ruby .github/scripts/published-channels.rb publish "$VERSION"
-
+          binary=dist/binaries/darwin-arm64/codex-proxy-rs
+          lipo "$binary" -verify_arch arm64
+          test "$("$binary" --version)" = 3.53.0
