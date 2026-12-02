@@ -9,7 +9,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: release-${{ inputs.tag }}
+  group: release-recovery-${{ inputs.tag }}
   cancel-in-progress: false
 env:
   REGISTRY: ghcr.io
@@ -49,7 +49,10 @@ jobs:
               return json.loads(subprocess.check_output(['gh','api','repos/'+repo+'/actions/'+endpoint]))
           source = api('runs/46872412023')
           replacement = api('runs/46877596743')
-          assert source['head_sha'] == revision and source['status'] == 'completed'
+          assert source['head_sha'] == revision
+          # 原工作流重新排队时可能尚无 job。两个发布任务仍持有相同的仓库发布锁。
+          current = api('runs/46872412023/jobs?per_page=100')['jobs']
+          assert not any(j['name'] == 'publish' and j['status'] == 'in_progress' for j in current)
           success = {'release-info','frontend','quality / backend','quality / workflow-lint',
                      'security / backend-security','security / frontend-security','windows-tests (amd64)','windows-tests (arm64)',
                      'build-docker-binary (linux-amd64)','build-docker-binary (linux-arm64)',
@@ -153,6 +156,12 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.release-info.outputs.git_sha }}
+
+      - name: Verify release is unpublished under the publication lock
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.release-info.outputs.version }}
+        run: ruby .github/scripts/published-channels.rb check "$VERSION"
 
       - name: Download release assets
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
