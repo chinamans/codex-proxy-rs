@@ -21,7 +21,7 @@ concurrency:
 
 env:
   REGISTRY: ghcr.io
-  IMAGE_NAME: lsmallice/codex-proxy-rs
+  IMAGE_NAME: chinamans/codex-proxy-rs
 
 jobs:
   release-info:

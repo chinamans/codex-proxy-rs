@@ -12,7 +12,7 @@ async fn configured_repository_controls_release_queries() {
                 serde_json::json!({"update_repository": "owner/explicit"}),
                 "owner/explicit",
             ),
-            _ => (serde_json::json!({}), "lsmallice/codex-proxy-rs"),
+            _ => (serde_json::json!({}), "chinamans/codex-proxy-rs"),
         };
         let configured: SystemUpdateConfig =
             serde_json::from_value(configuration).expect("update configuration");

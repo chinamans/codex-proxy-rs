@@ -24,7 +24,7 @@ async fn sources_are_isolated_and_preview_never_changes_installation_or_authoriz
     let fixture = Fixture::new();
     for (source, repository, version) in [
         (Source::Official, "zyycn/codex-proxy-rs", "1.0.0"),
-        (Source::Fork, "lsmallice/codex-proxy-rs", "1.2.0"),
+        (Source::Fork, "chinamans/codex-proxy-rs", "1.2.0"),
     ] {
         index(&server, repository, version, version, version).await;
         Mock::given(method("GET"))
@@ -136,7 +136,7 @@ async fn missing_assets_or_releases_are_blocked_and_invalid_identity_or_index_is
     for scenario in ["missing", "assets", "limited", "identity"] {
         let server = MockServer::start().await;
         let fixture = Fixture::new();
-        let repository = "lsmallice/codex-proxy-rs";
+        let repository = "chinamans/codex-proxy-rs";
         if scenario == "limited" {
             Mock::given(method("GET"))
                 .and(path(format!(

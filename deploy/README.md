@@ -249,11 +249,11 @@ flowchart LR
 mkdir -p codex-proxy-rs/deploy && cd codex-proxy-rs
 
 # 只解析一次最新正式版本，确保两个文件来自同一 Release。
-CPR_RELEASE_URL="$(curl -fsSL -o /dev/null -w '%{url_effective}' https://github.com/lsmallice/codex-proxy-rs/releases/latest)"
+CPR_RELEASE_URL="$(curl -fsSL -o /dev/null -w '%{url_effective}' https://github.com/chinamans/codex-proxy-rs/releases/latest)"
 CPR_RELEASE_TAG="${CPR_RELEASE_URL##*/}"
-curl -fsSL "https://github.com/lsmallice/codex-proxy-rs/releases/download/${CPR_RELEASE_TAG}/compose.yaml" \
+curl -fsSL "https://github.com/chinamans/codex-proxy-rs/releases/download/${CPR_RELEASE_TAG}/compose.yaml" \
   -o deploy/compose.yaml
-curl -fsSL "https://github.com/lsmallice/codex-proxy-rs/releases/download/${CPR_RELEASE_TAG}/config.example.yaml" \
+curl -fsSL "https://github.com/chinamans/codex-proxy-rs/releases/download/${CPR_RELEASE_TAG}/config.example.yaml" \
   -o deploy/config.example.yaml
 
 install -d -m 0750 .runtime/postgres .runtime/redis
@@ -324,7 +324,7 @@ store:
 发行包提供 Windows x64（`windows_amd64`）和 ARM64（`windows_arm64`）版本，按运行机器的 CPU 架构选择。
 需先按[数据库版本要求](#部署结构)准备 PostgreSQL，创建数据库及用户，并确保 Redis 可访问。使用数据库备份功能时，还需将匹配服务端版本的 `pg_dump` 加入 `PATH`
 
-从 [Release 附件](https://github.com/lsmallice/codex-proxy-rs/releases) 下载对应的
+从 [Release 附件](https://github.com/chinamans/codex-proxy-rs/releases) 下载对应的
 `codex-proxy-rs_<version>_windows_<arch>.tar.gz`，解压后保留 `codex-proxy-rs.exe`、`web/dist`、`deploy` 和 `plugins/official` 的目录关系。
 在解压后的 `codex-proxy-rs` 目录中打开 PowerShell，首次安装时创建配置：
 
@@ -1323,7 +1323,7 @@ YAML 中显式配置的值优先于对应环境变量
 
 Compose 提供以下在线更新运行参数：
 
-- `CPR_UPDATE_REPOSITORY`：只接受 `owner/repository`；默认 `lsmallice/codex-proxy-rs`
+- `CPR_UPDATE_REPOSITORY`：只接受 `owner/repository`；默认 `chinamans/codex-proxy-rs`
 - `CPR_GITHUB_API_BASE`：正式环境必须为 `https://api.github.com/repos`
 - `CPR_UPDATE_EXE_PATH`、`CPR_WEB_DIST_DIR`：分别指向容器内二进制和前端静态目录；
   `CPR_WEB_DIST_DIR` 同时供页面服务与更新器使用，相对路径以 `deploy/config.yaml` 所在目录为基准
@@ -1347,15 +1347,15 @@ Release 必须提供当前 OS/架构的 `codex-proxy-rs_<version>_<os>_<arch>.ta
 
 ### 二开版本更新
 
-本仓库的 Release 工作流向 `lsmallice/codex-proxy-rs` 发布完整发行包，镜像为
-`ghcr.io/lsmallice/codex-proxy-rs:<version>`。在线更新沿用宿主的下载、校验、插件兼容确认与回滚流程
+本仓库的 Release 工作流向 `chinamans/codex-proxy-rs` 发布完整发行包，镜像为
+`ghcr.io/chinamans/codex-proxy-rs:<version>`。在线更新沿用宿主的下载、校验、插件兼容确认与回滚流程
 
 首次从上游版本切换时，先备份数据库、配置和插件数据，再部署本仓库的完整发行镜像或归档。
 保留现有数据库、网络、代理、资源限制和数据挂载，不用新模板覆盖已有 Compose。
 在持久化部署配置中同时确认以下两项：
 
 - 应用镜像固定为本仓库已发布的版本；使用 `CPR_IMAGE` 时同步修改其持久化来源
-- `CPR_UPDATE_REPOSITORY=lsmallice/codex-proxy-rs`；若 YAML 已显式设置
+- `CPR_UPDATE_REPOSITORY=chinamans/codex-proxy-rs`；若 YAML 已显式设置
   `host.system_update.update_repository`，也需改为相同仓库，因为 YAML 优先
 
 应用配置并确认管理端显示预期版本后，后续发行可通过「系统更新 → 下载并更新 → 立即重启」安装。

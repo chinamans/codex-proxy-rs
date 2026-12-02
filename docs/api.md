@@ -3303,7 +3303,7 @@ Provider metadata 分别保留 `requestedServiceTier` 与 `upstreamServiceTier` 
 省略通道时按运行版本推导。版本接口只读本地构建和已有运行通道摘要，缓存未就绪时 `updateCached=false`，不会发起网络请求。
 检查与执行使用同一规则，禁止的通道转换、跨实验线、跨大版本、降级或同版本重装均以 `40901` 拒绝。
 
-`source-preview` 独立于安装候选：`fork` 固定查询 `lsmallice/codex-proxy-rs`，`official` 固定查询
+`source-preview` 独立于安装候选：`fork` 固定查询 `chinamans/codex-proxy-rs`，`official` 固定查询
 `zyycn/codex-proxy-rs`，不接受自定义 URL 或仓库。开发构建也可查询，同一大版本内按所选常规通道
 读取发布索引所选通道，包括低于当前版本的发行供比较；随后只核对精确 tag，不遍历 Release 列表。
 总期限 30 秒，无安装副作用，不与当前安装来源混用缓存。

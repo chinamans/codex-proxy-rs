@@ -16,7 +16,7 @@ pub(super) async fn preview(
         return Err(invalid("发行来源预检不支持实验通道"));
     }
     let repository = match source {
-        SystemReleaseSource::Fork => "lsmallice/codex-proxy-rs",
+        SystemReleaseSource::Fork => "chinamans/codex-proxy-rs",
         SystemReleaseSource::Official => "zyycn/codex-proxy-rs",
     };
     validate_api_base(&config.github_api_base).map_err(invalid)?;

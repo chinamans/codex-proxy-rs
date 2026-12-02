@@ -9,7 +9,7 @@ require_relative 'release-metadata'
 # 以临时制品验证发行包、镜像与安装入口，不构建程序或访问真实发行服务
 class ReleasePackageTest < Minitest::Test
   ROOT = File.expand_path('../..', __dir__)
-  REPOSITORY = 'lsmallice/codex-proxy-rs'
+  REPOSITORY = 'chinamans/codex-proxy-rs'
   VERSION = '99.0.0'
 
   def setup
